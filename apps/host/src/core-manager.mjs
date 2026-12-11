@@ -1,5 +1,6 @@
 // core 生命周期唯一所有者（spec §6）：拉起 pi-core、健康检查、崩溃退避重启。
 import { fileURLToPath } from "node:url";
+import path from "node:path";
 import { startCoreClient } from "./core-client.mjs";
 
 const MAX_BACKOFF_MS = 30000;
@@ -36,7 +37,13 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
     const next = startCoreClient({
       command: process.execPath,
       args: [PI_CORE_ENTRY],
-      env: { XBUILD_DATA: dataRoot, XBUILD_SETTINGS: JSON.stringify(settings.readSync() ?? {}) },
+      env: {
+        XBUILD_DATA: dataRoot,
+        // 只注入 pi-core 需要的 provider 段：避免 Windows 环境块 32K 上限，也少暴露无关设置。
+        XBUILD_SETTINGS: JSON.stringify({ provider: settings.readSync()?.provider ?? {} }),
+        // 让 SDK 的全局辅助路径（工具二进制、日志）落在应用数据目录而不是 ~/.pi。
+        PI_CODING_AGENT_DIR: path.join(dataRoot, "pi-agent"),
+      },
       broadcast,
       log,
       onServerRequest,

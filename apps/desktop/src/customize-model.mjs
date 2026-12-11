@@ -196,7 +196,7 @@ export const CODEX_CONFIG_FILE = "~/.codex/config.toml";
 export const MCP_CLIENT_PACKAGE = "@deepseek-ai/dsh-mcp-client";
 
 // Whether an absolute path the core reported is the descriptor's "~/…" file.
-const sameConfigFile = (reported, declared) => !!reported && !!declared && (reported === declared || reported.endsWith(declared.replace(/^~(?=\/)/, "")));
+const sameConfigFile = (reported, declared) => !!reported && !!declared && (reported === declared || reported.replace(/\\/g, "/").endsWith(declared.replace(/^~(?=\/)/, "").replace(/\\/g, "/")));
 
 // The Add plugin form per plugin manager: the built-in core's dsh-plugin-manager takes npm, a folder, a git URL or
 // a tarball and installs from a chosen npm registry; a bridge's plugin format comes from its descriptor

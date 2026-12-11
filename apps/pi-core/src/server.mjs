@@ -32,8 +32,16 @@ try {
 }
 
 function send(frame) {
-  process.stdout.write(JSON.stringify(frame) + "\n");
+  if (!process.stdout.write(JSON.stringify(frame) + "\n")) {
+    // 慢速 host：等 pipe drain 再继续读帧，避免无限堆积。
+    process.stdin.pause();
+    process.stdout.once("drain", () => process.stdin.resume());
+  }
 }
+process.stdout.on("error", (error) => {
+  if (error.code === "EPIPE") process.exit(0);
+  log(`stdout error: ${error.message}`);
+});
 const respond = (id, result) => send({ id, result });
 const respondError = (id, code, message) => send({ id, error: { code, message } });
 

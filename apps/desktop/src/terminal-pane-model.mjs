@@ -224,7 +224,7 @@ export function quoteShellPath(value, shell, { skipShellCheck = false, windows =
     if (!/^[A-Za-z]:[\\/]/.test(value) || value.includes("::") || QUOTE_OR_HISTORY.test(value) || /[&|<>%^]/.test(value)) return null;
     return `'${value.replaceAll("\\", "/")}'`;
   }
-  if (windows) return /^[A-Za-z]:[\\/]/.test(value) ? `'${value.replace(/'/g, "''")}'` : null;
+  if (windows) return /^(?:[A-Za-z]:[\\/]|\\\\)/.test(value) ? `'${value.replace(/'/g, "''")}'` : null;
   if (value.includes("\\")) return null;
   if (QUOTE_OR_HISTORY.test(value) && !skipShellCheck && !LITERAL_SHELLS.has(shellName(shell))) return null;
   return `'${normalizePosixPath(value).replace(/'/g, "'\\''")}'`;

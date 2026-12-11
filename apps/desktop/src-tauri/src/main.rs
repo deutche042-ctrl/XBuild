@@ -167,7 +167,8 @@ fn main() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             let state = handle.state::<HostState>();
-            if let Some(mut proc) = lock_host(&state).take() {
+            let taken = lock_host(&state).take();
+            if let Some(mut proc) = taken {
                 kill_tree(&mut proc.child);
             }
         }

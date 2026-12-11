@@ -13,6 +13,19 @@ const MAX_INPUT_FILE_BYTES = 512 * 1024;
 const READ_TOOLS = new Set(["read", "grep", "find", "ls"]);
 
 const seconds = (ms) => Math.floor(ms / 1000);
+
+// Windows: rename over an existing file can fail while AV/indexer/OneDrive holds it.
+const RETRYABLE_FS = new Set(["EPERM", "EACCES", "EBUSY"]);
+async function renameWithRetry(from, to) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fsp.rename(from, to);
+    } catch (error) {
+      if (process.platform !== "win32" || attempt >= 6 || !RETRYABLE_FS.has(error.code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * 2 ** attempt));
+    }
+  }
+}
 const basename = (p) => path.basename(String(p ?? ""));
 
 function emptyTurn(id) {
@@ -110,17 +123,45 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
   let serverRequestSink = null;
 
   async function loadThreadsMeta() {
+    let text;
     try {
-      const parsed = JSON.parse(await fsp.readFile(threadsFile, "utf8"));
-      return parsed?.threads && typeof parsed.threads === "object" ? parsed.threads : {};
-    } catch {
+      text = await fsp.readFile(threadsFile, "utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") log(`threads.json read failed: ${error.message}`);
+      return {};
+    }
+    try {
+      const parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
+      return parsed?.threads && typeof parsed.threads === "object" && !Array.isArray(parsed.threads) ? parsed.threads : {};
+    } catch (error) {
+      // 损坏时先备份，绝不让下一次保存把原文件覆盖掉。
+      const backup = `${threadsFile}.corrupt-${Date.now()}`;
+      await fsp.copyFile(threadsFile, backup).catch(() => {});
+      log(`threads.json is corrupt (${error.message}); backed up to ${backup}`);
       return {};
     }
   }
-  async function saveThreadsMeta() {
-    const tmp = `${threadsFile}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify({ threads: meta }, null, 2) + "\n");
-    await fsp.rename(tmp, threadsFile);
+  let saveChain = Promise.resolve();
+  function saveThreadsMeta() {
+    const snapshot = JSON.stringify({ threads: meta }, null, 2) + "\n";
+    const write = async () => {
+      const tmp = `${threadsFile}.${process.pid}.${randomUUID()}.tmp`;
+      const handle = await fsp.open(tmp, "w");
+      try {
+        await handle.writeFile(snapshot);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      try {
+        await renameWithRetry(tmp, threadsFile);
+      } catch (error) {
+        await fsp.rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
+    };
+    saveChain = saveChain.then(write, write);
+    return saveChain;
   }
 
   const threadResponse = (thread) => ({
@@ -254,7 +295,7 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
           if (thread) {
             thread.updatedAt = seconds(completedAtMs);
             meta[threadId] = { ...(meta[threadId] ?? {}), lastPromptAt: seconds(completedAtMs) };
-            void saveThreadsMeta();
+            void saveThreadsMeta().catch((error) => log(`threads meta save failed: ${error.message}`));
           }
         }
       } catch (error) {
@@ -388,8 +429,9 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
       const id = requireId(params);
       const opened = threads.get(id) ?? (await this["thread/resume"]({ threadId: id }), threads.get(id));
       const text = await inputToText(params.input);
-      const disposition = opened.session.prompt(text);
-      return { turn: emptyTurn(`turn-pending`), disposition };
+      // prompt() 是 async：拒绝（压缩中/鉴权失败/重复发送）绝不能变成未处理拒绝而杀死 pi-core。
+      Promise.resolve(opened.session.prompt(text)).catch((error) => log(`prompt failed: ${error.message}`));
+      return { turn: emptyTurn(`turn-pending`) };
     },
 
     async "turn/steer"(params = {}) {
@@ -397,7 +439,7 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
       const opened = threads.get(id);
       if (!opened) throw Object.assign(new Error(`Unknown thread: ${id}`), { code: "THREAD_NOT_FOUND" });
       const text = await inputToText(params.input ?? params.message);
-      const disposition = opened.session.steer(text);
+      const disposition = await opened.session.steer(text);
       return { disposition };
     },
 

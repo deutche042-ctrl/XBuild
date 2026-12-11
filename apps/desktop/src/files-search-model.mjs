@@ -18,8 +18,8 @@ export function isPlainSearchKey(event) {
 }
 
 export function isRelativeFilePath(path) {
-  return typeof path === "string" && path.length > 0 && !path.startsWith("/") &&
-    !path.includes("\0") && path.split("/").every(part => part && part !== "." && part !== "..");
+  return typeof path === "string" && path.length > 0 && !/^[\\/]/.test(path) && !/^[A-Za-z]:/.test(path) &&
+    !path.includes("\0") && path.split(/[\\/]/).every(part => part && part !== "." && part !== "..");
 }
 
 // B32 (cd2efac6e ko): "Reveal in file tree" on a breadcrumb folder asks for `${dir}/` (revealInFilesTree with a
@@ -95,7 +95,7 @@ function validateResponse(response, request, workspaceRoot) {
       response.query !== request.query || response.requestedRoot !== workspaceRoot)
     throw new Error("Filename search returned a result for a different request or workspace.");
   if (response.error) return response;
-  if (typeof response.root !== "string" || !response.root.startsWith("/") ||
+  if (typeof response.root !== "string" || !/^(?:[A-Za-z]:[\\/]|\\\\|[\\/])/.test(response.root) ||
       !Array.isArray(response.matches)) throw new Error("Filename search returned an invalid response.");
   const seen = new Set(),content=request.mode==='content';
   // B33 (cccc2cf0a Fv): folder rows only answer a filename query that ends in '/'.

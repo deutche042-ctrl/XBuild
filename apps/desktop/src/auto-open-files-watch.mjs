@@ -38,16 +38,13 @@ export function autoOpenSessionState({ known = false, archived = false, visible 
   return visible === false ? "hidden" : "watched";
 }
 
-// Pk = path.resolve(cwd, file), POSIX only (the renderer has no node:path).
+// path.resolve(cwd, file) for POSIX and Windows forms (the renderer has no node:path).
 export function resolveAutoOpenPath(file, cwd) {
   if (typeof file !== "string" || !file) return "";
-  const base = file.startsWith("/") ? "" : typeof cwd === "string" ? cwd : "";
-  const parts = [];
-  for (const part of `${base}/${file}`.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") parts.pop(); else parts.push(part);
-  }
-  return `/${parts.join("/")}`;
+  if (/^(?:[A-Za-z]:[\\/]|[\\/])/.test(file)) return file;
+  if (typeof cwd !== "string" || !cwd) return file;
+  const sep = /\\/.test(cwd) || /^[A-Za-z]:/.test(cwd) ? "\\" : "/";
+  return `${cwd.replace(/[\\/]+$/, "")}${sep}${file}`;
 }
 
 /**
