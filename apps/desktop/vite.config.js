@@ -14,7 +14,10 @@ const highlightWorkers = new Map();
 // lazy chunk; embedded grammars they import (e.g. html -> javascript, css) may
 // add modules but never replace one of these.
 const EXPECTED_GRAMMARS = BUNDLED_LANGUAGES.map(([id]) => `${id}.mjs`);
-const isGrammarModule = id => /@shikijs\/langs\/dist\//.test(id);
+// Windows returns backslash-separated paths from path.relative; normalize to POSIX
+// so the evidence checks below match on every platform.
+const toPosix = id => id.split("\\").join("/");
+const isGrammarModule = id => /@shikijs[\\/]langs[\\/]dist[\\/]/.test(id);
 // The 24 third-party catalog ids (electron/code-theme-catalog.mjs minus the two built-in Claude themes).
 const CATALOG_THEMES = CODE_THEMES.map(entry => entry.value).filter(value => !value.startsWith("claude-"));
 const recordHighlightWorker = () => ({
@@ -22,11 +25,11 @@ const recordHighlightWorker = () => ({
   generateBundle(_options, bundle) {
     const chunks = Object.values(bundle).filter(output => output.type === "chunk");
     const modules = [...new Set(chunks.flatMap(output => Object.keys(output.modules)
-      .map(id => relative(import.meta.dirname, id))))].sort();
+      .map(id => toPosix(relative(import.meta.dirname, id)))))].sort();
     const grammars = modules.filter(id => /@shikijs\/langs\/dist\//.test(id));
     const names = grammars.map(id => id.split("/").at(-1));
     const entry = chunks.find(output => output.isEntry);
-    const entryName = entry ? relative(import.meta.dirname, entry.facadeModuleId ?? entry.fileName) : null;
+    const entryName = entry ? toPosix(relative(import.meta.dirname, entry.facadeModuleId ?? entry.fileName)) : null;
     if (entryName === 'src/word-diff-worker.mjs') {
       if (JSON.stringify(modules) !== JSON.stringify(['src/word-diff-model.mjs', 'src/word-diff-worker.mjs']))
         throw new Error(`Unexpected word diff worker dependency graph: ${modules.join(', ')}`);
@@ -97,7 +100,7 @@ export default defineConfig({
   plugins: [react(), {
     name: 'emit-response-math-evidence',
     async writeBundle(options, bundle) {
-      const chunks = Object.values(bundle).filter(output => output.type === 'chunk' && Object.keys(output.modules).some(id => id.endsWith('/node_modules/katex/dist/katex.mjs')));
+      const chunks = Object.values(bundle).filter(output => output.type === 'chunk' && Object.keys(output.modules).some(id => toPosix(id).endsWith('/node_modules/katex/dist/katex.mjs')));
       if (chunks.length !== 1 || !chunks[0].isDynamicEntry) throw Error('KaTeX must remain a single on-demand renderer chunk: '+JSON.stringify(chunks.map(c=>({file:c.fileName,dynamic:c.isDynamicEntry,modules:Object.keys(c.modules)}))));
       const assets = Object.values(bundle).filter(output => output.type === 'asset' && /(?:KaTeX_.*\.(?:woff2?|ttf)|katex.*\.css)$/.test(output.fileName));
       if (!assets.some(output => output.fileName.endsWith('.css')) || !assets.some(output => output.fileName.endsWith('.woff2'))) throw Error('KaTeX CSS and local fonts must ship');
