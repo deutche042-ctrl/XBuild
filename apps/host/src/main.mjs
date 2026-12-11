@@ -1,4 +1,6 @@
 // xbuild-host：桌面服务唯一所有者。stdout 只出就绪帧；日志一律 stderr。
+import os from "node:os";
+import path from "node:path";
 import { createBroadcastHub, startWsServer } from "./ws.js";
 import { createDispatcher } from "./dispatcher.mjs";
 import { createSettingsStore } from "./settings-store.mjs";
@@ -11,7 +13,10 @@ if (major < 22 || (major === 22 && minor < 19)) {
   process.exit(1);
 }
 
-const dataRoot = process.env.XBUILD_DATA ?? `${process.env.HOME}/Library/Application Support/XBuild`;
+const defaultDataRoot = process.platform === "win32"
+  ? path.join(process.env.APPDATA ?? os.homedir(), "XBuild")
+  : `${process.env.HOME}/Library/Application Support/XBuild`;
+const dataRoot = process.env.XBUILD_DATA ?? defaultDataRoot;
 const log = (message) => process.stderr.write(`${message}\n`);
 
 const hub = createBroadcastHub();

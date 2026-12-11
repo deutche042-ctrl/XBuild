@@ -25,7 +25,7 @@ fn host_entry(app: &AppHandle) -> Result<String, String> {
         return Ok(entry);
     }
     if cfg!(debug_assertions) {
-        Ok(format!("{}/../host/src/main.mjs", env!("CARGO_MANIFEST_DIR")))
+        Ok(format!("{}/../../host/src/main.mjs", env!("CARGO_MANIFEST_DIR")))
     } else {
         let dir = app.path().resource_dir().map_err(|e| e.to_string())?;
         Ok(dir.join("host/src/main.mjs").to_string_lossy().into_owned())
