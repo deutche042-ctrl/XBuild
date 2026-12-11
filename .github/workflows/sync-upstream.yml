@@ -1,0 +1,84 @@
+name: Sync upstream
+
+on:
+  schedule:
+    # Every 12 hours (00:00 and 12:00 UTC)
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Merge upstream main
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PRE_MERGE=$(git rev-parse HEAD)
+          git remote add upstream https://github.com/NoWint/XBuild.git 2>/dev/null || true
+          git fetch upstream main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream."
+            exit 0
+          fi
+
+          # Merge upstream; keep going on conflicts so they can be resolved below
+          git merge upstream/main --no-edit -m "Merge upstream/main" || true
+
+          # Conflicts: upstream wins everywhere, except our workflow files
+          for f in $(git diff --name-only --diff-filter=U); do
+            case "$f" in
+              .github/workflows/*) git checkout --ours -- "$f" ;;
+              *) git checkout --theirs -- "$f" ;;
+            esac
+            git add -- "$f"
+          done
+
+          # Restore our workflow files exactly as they were before the merge
+          if git cat-file -e "${PRE_MERGE}:.github/workflows" 2>/dev/null; then
+            git checkout "$PRE_MERGE" -- .github/workflows/
+          fi
+          # Remove workflow files that only came from upstream
+          git diff --name-only --diff-filter=A "$PRE_MERGE" -- .github/workflows/ | xargs -r git rm -f --
+
+          git add -A
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            git commit --no-edit
+          elif ! git diff --cached --quiet; then
+            git commit -m "Preserve local workflows after upstream merge"
+          fi
+
+          BEFORE=$(git ls-remote origin refs/heads/main | cut -f1)
+          git push origin main
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" != "$AFTER" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Trigger Windows build
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run build-windows.yml --ref main
