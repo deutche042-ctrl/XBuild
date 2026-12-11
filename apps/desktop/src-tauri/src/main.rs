@@ -1,5 +1,7 @@
-// XBuild 桌面壳（Rust）：窗口 + sidecar 监管 + 就绪握手转发。零业务逻辑、零业务状态。
-// host（Node）承担全部桌面服务；core 生命周期由 host 管理。
+// XBuild desktop shell (Rust): window + sidecar supervision + ready handshake forwarding.
+// Zero business logic, zero business state. The host (Node) owns all desktop services.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -14,11 +16,15 @@ struct HostInfo {
 
 struct HostProc {
     child: Child,
-    info: HostInfo,
+    info: Option<HostInfo>,
 }
 
 #[derive(Default)]
 struct HostState(Mutex<Option<HostProc>>);
+
+fn lock_host(state: &HostState) -> std::sync::MutexGuard<'_, Option<HostProc>> {
+    state.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn host_entry(app: &AppHandle) -> Result<String, String> {
     if let Ok(entry) = std::env::var("XBUILD_HOST_ENTRY") {
@@ -32,31 +38,91 @@ fn host_entry(app: &AppHandle) -> Result<String, String> {
     }
 }
 
+/// Kill the host and every descendant (pi-core, tool shells). On Windows
+/// Child::kill only terminates one process, so use taskkill /T for the tree.
+fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn spawn_host(app: &AppHandle) -> Result<(), String> {
     let node = std::env::var("XBUILD_NODE").unwrap_or_else(|_| "node".to_string());
+    // Tolerate values like "C:\Program Files\nodejs\node.exe" pasted with quotes.
+    let node = node.trim_matches('"').to_string();
     let entry = host_entry(app)?;
-    let mut child = Command::new(&node)
-        .arg(&entry)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+
+    let mut command = Command::new(&node);
+    command.arg(&entry).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(all(windows, not(debug_assertions)))]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+
+    let mut child = command
         .spawn()
         .map_err(|e| format!("failed to start host ({node} {entry}): {e}"))?;
     let stdout = child.stdout.take().ok_or("host stdout unavailable")?;
+
+    // Release builds have no console: persist host stderr to a log file instead.
+    if let Some(stderr) = child.stderr.take() {
+        let log_path = app.path().app_log_dir().ok().map(|dir| dir.join("host.log"));
+        std::thread::spawn(move || {
+            use std::io::Write;
+            for line in BufReader::new(stderr).lines() {
+                let Ok(line) = line else { continue };
+                match &log_path {
+                    Some(path) => {
+                        if let Some(dir) = path.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                            let _ = writeln!(file, "[host] {line}");
+                        }
+                    }
+                    None => eprintln!("[host] {line}"),
+                }
+            }
+        });
+    }
+
+    // Store the child immediately so app-exit can always reach it, even before the ready frame.
+    {
+        let state = app.state::<HostState>();
+        *lock_host(&state) = Some(HostProc { child, info: None });
+    }
+
     let app = app.clone();
     std::thread::spawn(move || {
-        let mut child_slot = Some(child);
         for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
+            let line = match line {
+                Ok(line) => line,
+                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => continue,
+                Err(_) => break,
+            };
             let Some(payload) = line.strip_prefix("XBUILD_READY ") else { continue };
             match serde_json::from_str::<HostInfo>(payload) {
                 Ok(info) => {
-                    let Some(child) = child_slot.take() else {
-                        eprintln!("[xbuild] host printed a second ready frame; ignoring");
-                        continue;
-                    };
-                    let state = app.state::<HostState>();
-                    *state.0.lock().expect("host state") = Some(HostProc { child, info: info.clone() });
+                    {
+                        let state = app.state::<HostState>();
+                        let mut guard = lock_host(&state);
+                        if let Some(proc) = guard.as_mut() {
+                            if proc.info.is_none() {
+                                proc.info = Some(info.clone());
+                            } else {
+                                eprintln!("[xbuild] host printed a second ready frame; ignoring");
+                                continue;
+                            }
+                        }
+                    }
                     let _ = app.emit("host-ready", info);
                 }
                 Err(error) => {
@@ -64,12 +130,11 @@ fn spawn_host(app: &AppHandle) -> Result<(), String> {
                 }
             }
         }
-        // stdout 关闭：host 进程结束。清理状态并确保子进程不残留。
+        // stdout closed: the host process ended. Clean up and make sure nothing is left.
         let state = app.state::<HostState>();
-        let taken = state.0.lock().expect("host state").take();
+        let taken = lock_host(&state).take();
         if let Some(mut proc) = taken {
-            let _ = proc.child.kill();
-            let _ = proc.child.wait();
+            kill_tree(&mut proc.child);
         }
         let _ = app.emit("host-exited", ());
     });
@@ -78,12 +143,9 @@ fn spawn_host(app: &AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn host_info(state: State<HostState>) -> Result<HostInfo, String> {
-    state
-        .0
-        .lock()
-        .expect("host state")
+    lock_host(&state)
         .as_ref()
-        .map(|proc| proc.info.clone())
+        .and_then(|proc| proc.info.clone())
         .ok_or_else(|| "host is not ready".to_string())
 }
 
@@ -104,9 +166,9 @@ fn main() {
 
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
-            if let Some(mut proc) = handle.state::<HostState>().0.lock().expect("host state").take() {
-                let _ = proc.child.kill();
-                let _ = proc.child.wait();
+            let state = handle.state::<HostState>();
+            if let Some(mut proc) = lock_host(&state).take() {
+                kill_tree(&mut proc.child);
             }
         }
     });

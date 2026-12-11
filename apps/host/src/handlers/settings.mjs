@@ -15,6 +15,7 @@ export function createSettingsHandlers({ settings, coreManager, broadcast }) {
 
   const saveProvider = async (provider) => {
     const data = await settings.read();
+    const before = JSON.stringify(data.provider ?? {});
     const next = { ...data };
     next.provider = {
       ...data.provider,
@@ -23,9 +24,11 @@ export function createSettingsHandlers({ settings, coreManager, broadcast }) {
       ...(typeof provider.apiKey === "string" && provider.apiKey !== "" ? { apiKey: provider.apiKey } : {}),
     };
     await settings.write(next);
-    // provider 变更影响 core 的 models.json：重启 core（host 拥有 core 生命周期，spec §6）。
-    coreManager.restart();
-    broadcast({ kind: "account/updated" });
+    // provider 变更影响 core 的 models.json：仅在真正变化时重启 core（host 拥有 core 生命周期，spec §6）。
+    if (JSON.stringify(next.provider ?? {}) !== before) {
+      coreManager.restart();
+      broadcast({ kind: "account/updated" });
+    }
     return { ok: true };
   };
 

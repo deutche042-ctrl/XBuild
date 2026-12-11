@@ -6,6 +6,7 @@ dist/
 dist-ssr/
 target/
 src-tauri/target/
+src-tauri/resources/
 *.tsbuildinfo
 
 # macOS

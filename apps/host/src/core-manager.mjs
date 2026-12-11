@@ -10,9 +10,28 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
   let client = null;
   let generation = 0;
   let stopped = false;
+  let restartTimer = null;
+  const readyWaiters = [];
+  let pollExit = null;
+
+  const clearRestartTimer = () => {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  };
+  const clearPoll = () => {
+    if (pollExit) {
+      clearInterval(pollExit);
+      pollExit = null;
+    }
+  };
 
   const spawnCore = (attempt) => {
     if (stopped) return;
+    clearRestartTimer();
+    clearPoll();
+    generation += 1;
     broadcast({ type: "core-state", state: "starting", generation, attempt });
     const next = startCoreClient({
       command: process.execPath,
@@ -29,8 +48,8 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
       .start()
       .then(() => {
         if (stopped || client !== next) return;
-        generation += 1;
         broadcast({ type: "core-state", state: "ready", generation });
+        for (const resolve of readyWaiters.splice(0)) resolve();
         return next.request("health", {}, 15000);
       })
       .catch((error) => {
@@ -40,13 +59,13 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
         scheduleRestart(attempt + 1, error);
       });
     // 进程退出（含崩溃）：由 exit 事件驱动重启
-    const pollExit = setInterval(() => {
+    pollExit = setInterval(() => {
       if (stopped || client !== next) {
-        clearInterval(pollExit);
+        clearPoll();
         return;
       }
       if (!next.alive) {
-        clearInterval(pollExit);
+        clearPoll();
         // exit 事件已广播 core-state exited；这里只负责重启
         scheduleRestart(attempt + 1, null);
       }
@@ -54,10 +73,13 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
   };
 
   const scheduleRestart = (attempt, error) => {
-    if (stopped) return;
+    if (stopped || restartTimer) return;
     const delay = Math.min(1000 * 2 ** Math.min(attempt, 5), MAX_BACKOFF_MS);
     broadcast({ type: "core-state", state: "crashed", restartInMs: delay, error: error?.message ?? null });
-    setTimeout(() => spawnCore(attempt), delay);
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      spawnCore(attempt);
+    }, delay);
   };
 
   spawnCore(0);
@@ -74,17 +96,23 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
     },
     /** 服务端→客户端请求（审批）的应答帧 */
     respondToServerRequest(id, result) {
-      client?.respondToServerRequest(id, result);
+      if (stopped || !client?.alive) return false;
+      return client.respondToServerRequest(id, result) === true;
     },
     /** 重启 core（provider 配置变更后用）；不影响其他桌面服务。 */
     restart() {
-      if (stopped) return;
+      if (stopped) return Promise.resolve();
+      clearRestartTimer();
       client?.stop();
       spawnCore(0);
+      return new Promise((resolve) => readyWaiters.push(resolve));
     },
     stop() {
       stopped = true;
+      clearRestartTimer();
+      clearPoll();
       client?.stop();
+      for (const resolve of readyWaiters.splice(0)) resolve();
     },
   };
 }

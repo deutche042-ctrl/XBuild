@@ -1,7 +1,7 @@
 // 真实进程 E2E：启动 host（会拉起 pi-core 子进程），WS 客户端走 init / rpc / settings。
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,17 +18,21 @@ async function startHost() {
   });
   const readyLine = await new Promise((resolve, reject) => {
     let buffer = "";
+    const timer = setTimeout(() => reject(new Error("host ready timeout")), 20000);
     const onData = (chunk) => {
       buffer += chunk.toString("utf8");
       const match = buffer.match(/XBUILD_READY (.+)\n/);
       if (match) {
+        clearTimeout(timer);
         child.stdout.off("data", onData);
         resolve(JSON.parse(match[1]));
       }
     };
     child.stdout.on("data", onData);
-    child.on("exit", (code) => reject(new Error(`host exited early (${code})`)));
-    setTimeout(() => reject(new Error("host ready timeout")), 20000);
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`host exited early (${code})`));
+    });
   });
   const ws = new WebSocket(`ws://127.0.0.1:${readyLine.port}?token=${readyLine.token}`);
   await new Promise((resolve, reject) => {
@@ -63,7 +67,16 @@ async function startHost() {
       });
       ws.send(JSON.stringify({ id, action, params }) + "\n");
     });
-  return { child, dataRoot, call, events, close: async () => { ws.close(); child.kill(); } };
+  const close = async () => {
+    ws.close();
+    // Windows: child.kill() is TerminateProcess and leaves the pi-core grandchild behind.
+    if (process.platform === "win32" && child.pid) {
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } else {
+      child.kill();
+    }
+  };
+  return { child, dataRoot, call, events, close };
 }
 
 test("host boots with real core; init/rpc/settings flow works over the bridge", async () => {
@@ -71,7 +84,7 @@ test("host boots with real core; init/rpc/settings flow works over the bridge", 
   try {
     const boot = await host.call("init", {});
     assert.equal(typeof boot.connected, "boolean");
-    assert.equal(boot.host.platform, "darwin");
+    assert.equal(boot.host.platform, process.platform);
     assert.ok(Array.isArray(boot.models));
     // 未配置 provider：model/list 为空，但 rpc 白名单内方法可达
     const models = await host.call("rpc", { method: "model/list", params: {} });

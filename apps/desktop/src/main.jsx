@@ -6090,7 +6090,9 @@ function App({ side = 0, initialSession = null }) {
     if (!switchCtx?.switching) setLoading(true);
     resumed.current.clear();
     try {
-      const b = await call("reconnect", options?.carryBypass === true ? { carryBypass: true, carryCwd: options.carryCwd, carrySession: options.carrySession } : undefined);
+      let b = await call("reconnect", options?.carryBypass === true ? { carryBypass: true, carryCwd: options.carryCwd, carrySession: options.carrySession } : undefined);
+      // Older hosts answer {ok:true}; never let that replace the boot snapshot.
+      if (!b || typeof b !== "object" || typeof b.connected !== "boolean") b = await call("init");
       if (b.approvalSnapshot)
         dispatch({ event: { ...b.approvalSnapshot, kind: "approval-snapshot" } });
       for (const notice of Array.isArray(b.connectionNotices) ? b.connectionNotices : []) dispatch({ event: notice });
@@ -7365,7 +7367,7 @@ function App({ side = 0, initialSession = null }) {
       permission={boot || initSettled ? effectivePermission : null}
       permissionOpen={menu?.kind === "permission"}
       modelOpen={menu?.kind === "model"}
-      modelsLoading={boot === null}
+      modelsLoading={boot === null && !initSettled}
       menuKind={menu?.kind}
       worktree={worktree}
       setWorktree={setWorktree}
@@ -7483,7 +7485,7 @@ function App({ side = 0, initialSession = null }) {
         // once init settled without a list (core not connected, or the read failed) "Couldn’t load your sessions"
         // with Try again: read the list again on a live core, else reconnect (which reads it).
         loading={!sessionsLoaded && (!initSettled || loading)}
-        loadFailed={!sessionsLoaded && initSettled}
+        loadFailed={!sessionsLoaded && initSettled && (boot === null || !!boot.connected)}
         onRetryLoad={() => boot?.connected ? loadSessions(boot).catch((error) => setError(error.message)) : reconnect()}
         unarchiving={unarchiving}
         onSessionAction={sessionAction} onConfirmDelete={(target) => requestSessionDelete(target)}
@@ -8125,7 +8127,7 @@ function App({ side = 0, initialSession = null }) {
               </SourceSurfaceHome>
             ) : section === 'sessions' && mode === 'code' ? <SourceSessionsPage key={`${coreEngine(boot?.core)}:${historyAt}`} scopeKey={coreEngine(boot?.core)} historyKey={history[historyAt]?.key}
               sessions={sidebarSessions} state={state} metadata={shownSessionMetadata} repoIdentities={repoIdentities} engine={boot?.core}
-              initialSurface={sessionsPageSurface} onSurfaceChange={surface=>{setSessionsPageSurface(surface);setHistory(entries=>replaceSessionsPageSurface(entries,historyAt,surface));}} loading={!sessionsLoaded && (!initSettled || loading)} loadFailed={!sessionsLoaded && initSettled}
+              initialSurface={sessionsPageSurface} onSurfaceChange={surface=>{setSessionsPageSurface(surface);setHistory(entries=>replaceSessionsPageSurface(entries,historyAt,surface));}} loading={!sessionsLoaded && (!initSettled || loading)} loadFailed={!sessionsLoaded && initSettled && (boot === null || !!boot.connected)}
               menuSessionId={menu?.kind === "session" ? menu.data?.id : undefined}
               onOpen={id=>navigate(id)} onNew={()=>navigate(null)} onSessionMenu={(session,anchor,entry)=>openMenu("session",anchor,session,entry)}
             /> : section === 'chats' && mode === 'chat' ? <SourceChatsPage sessions={sessions} state={state} metadata={shownSessionMetadata}

@@ -5,7 +5,7 @@ export async function registerHandlers({ settings, coreManager, broadcast, setCo
 
   const agent = createAgentHandlers({ coreManager, settings, broadcast });
   setCoreServerRequestSink((message) => agent.onCoreServerRequest(message));
-  // 注意：settings.mjs 直接返回 handlers 对象；agent.mjs 返回 {handlers, onCoreServerRequest} 包装。
+  // 注意：settings.mjs 直接返回 handlers 对象；agent.mjs 返回 {handlers, onCoreServerRequest, onCoreState} 包装。
   const app = createSettingsHandlers({ settings, coreManager, broadcast });
-  return { ...agent.handlers, ...app };
+  return { handlers: { ...agent.handlers, ...app }, onCoreState: agent.onCoreState };
 }

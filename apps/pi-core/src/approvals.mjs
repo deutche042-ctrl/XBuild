@@ -7,7 +7,7 @@ const ALWAYS_ALLOWED = new Set(["read", "grep", "find", "ls"]);
 
 export function createApprovalGate({ sendServerRequest }) {
   let nextApprovalId = 1;
-  /** @type {Map<number, (decision: {decision: string}) => void>} */
+  /** @type {Map<number, {resolve, timer}>} */
   const pending = new Map();
 
   const send = (frame) => sendServerRequest(frame);
@@ -21,22 +21,40 @@ export function createApprovalGate({ sendServerRequest }) {
         log(`approval ${id} timed out; denying`);
         resolve({ decision: "deny", timedOut: true });
       }, APPROVAL_TIMEOUT_MS);
-      pending.set(id, resolve);
-      send({ id, method, params });
+      pending.set(id, { resolve, timer });
+      try {
+        send({ id, method, params });
+      } catch (error) {
+        clearTimeout(timer);
+        pending.delete(id);
+        resolve({ decision: "deny", error: String(error?.message ?? error) });
+      }
     });
+
+  // 拒绝原因要准确：超时/取消/拒绝各有不同。
+  const blocked = (fallback) => (result) => {
+    if (result.decision === "allow") return undefined;
+    const reason = result.timedOut
+      ? "The approval request timed out."
+      : result.cancelled
+        ? "The user cancelled this tool call."
+        : fallback;
+    return { block: true, reason };
+  };
 
   return {
     /** host 回来的审批应答帧：{id, result:{decision}}，decision ∈ accept|decline|cancel|acceptForSession（renderer 语义） */
     resolveApproval(frame) {
-      const resolve = pending.get(frame.id);
-      if (!resolve) {
+      const entry = pending.get(frame.id);
+      if (!entry) {
         log(`approval response for unknown id ${frame.id}`);
         return false;
       }
       pending.delete(frame.id);
+      clearTimeout(entry.timer);
       const raw = frame.result ?? {};
       const decision = raw.decision === "accept" || raw.decision === "acceptForSession" ? "allow" : "deny";
-      resolve({ decision, cancelled: raw.decision === "cancel" });
+      entry.resolve({ decision, cancelled: raw.decision === "cancel" });
       return true;
     },
     /** AgentSession.agent.beforeToolCall 钩子实现 */
@@ -48,7 +66,7 @@ export function createApprovalGate({ sendServerRequest }) {
           command: typeof args?.command === "string" ? args.command : JSON.stringify(args ?? {}),
           toolName: name,
           toolCallId: toolCall.id,
-        }).then((decision) => (decision.decision === "allow" ? undefined : { block: true, reason: "The user declined this command." }));
+        }).then(blocked("The user declined this command."));
       }
       if (name === "edit" || name === "write") {
         return requestDecision("item/fileChange/requestApproval", {
@@ -56,17 +74,20 @@ export function createApprovalGate({ sendServerRequest }) {
           toolName: name,
           toolCallId: toolCall.id,
           grantRoot: null,
-        }).then((decision) => (decision.decision === "allow" ? undefined : { block: true, reason: "The user declined this file change." }));
+        }).then(blocked("The user declined this file change."));
       }
       // 未知工具：默认询问（安全默认）
       return requestDecision("item/commandExecution/requestApproval", {
         toolName: name,
         toolCallId: toolCall.id,
         args,
-      }).then((decision) => (decision.decision === "allow" ? undefined : { block: true, reason: "The user declined this tool." }));
+      }).then(blocked("The user declined this tool."));
     },
     dispose() {
-      for (const resolve of pending.values()) resolve({ decision: "deny" });
+      for (const entry of pending.values()) {
+        clearTimeout(entry.timer);
+        entry.resolve({ decision: "deny" });
+      }
       pending.clear();
     },
   };

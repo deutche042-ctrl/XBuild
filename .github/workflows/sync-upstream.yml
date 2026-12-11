@@ -17,9 +17,10 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: main
           fetch-depth: 0
@@ -44,24 +45,44 @@ jobs:
             exit 0
           fi
 
-          # Merge upstream; keep going on conflicts so they can be resolved below
-          git merge upstream/main --no-edit -m "Merge upstream/main" || true
+          # Merge upstream. On conflicts git leaves a merge in progress for the
+          # resolution loop below; any other failure must abort the job.
+          if ! git merge upstream/main --no-edit -m "Merge upstream/main"; then
+            if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+              echo "::error::git merge failed and no merge is in progress"
+              exit 1
+            fi
+          fi
 
-          # Conflicts: upstream wins everywhere, except our workflow files
-          for f in $(git diff --name-only --diff-filter=U); do
+          # Conflicts: upstream wins everywhere, except our workflow files.
+          # Stage checks are required: modify/delete conflicts have no stage 3
+          # (or no stage 2), and git checkout --theirs/--ours would fail there.
+          while IFS= read -r -d '' f; do
             case "$f" in
-              .github/workflows/*) git checkout --ours -- "$f" ;;
-              *) git checkout --theirs -- "$f" ;;
+              .github/workflows/*)
+                if git cat-file -e ":2:$f" 2>/dev/null; then
+                  git checkout --ours -- "$f"
+                else
+                  git rm -f -- "$f"
+                fi
+                ;;
+              *)
+                if git cat-file -e ":3:$f" 2>/dev/null; then
+                  git checkout --theirs -- "$f"
+                else
+                  git rm -f -- "$f"
+                fi
+                ;;
             esac
-            git add -- "$f"
-          done
+          done < <(git diff -z --name-only --diff-filter=U)
 
           # Restore our workflow files exactly as they were before the merge
           if git cat-file -e "${PRE_MERGE}:.github/workflows" 2>/dev/null; then
             git checkout "$PRE_MERGE" -- .github/workflows/
           fi
           # Remove workflow files that only came from upstream
-          git diff --name-only --diff-filter=A "$PRE_MERGE" -- .github/workflows/ | xargs -r git rm -f --
+          git diff -z --name-only --diff-filter=A "$PRE_MERGE" -- .github/workflows/ \
+            | xargs -0 -r git rm -f --
 
           git add -A
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
@@ -70,12 +91,29 @@ jobs:
             git commit -m "Preserve local workflows after upstream merge"
           fi
 
-          BEFORE=$(git ls-remote origin refs/heads/main | cut -f1)
-          git push origin main
-          AFTER=$(git rev-parse HEAD)
-          if [ "$BEFORE" != "$AFTER" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
+          # Push, retrying if main moved while we were merging.
+          for attempt in 1 2 3; do
+            BEFORE=$(git ls-remote origin refs/heads/main | cut -f1)
+            AFTER=$(git rev-parse HEAD)
+            if [ "$BEFORE" = "$AFTER" ]; then
+              echo "Remote main is already at $AFTER; nothing to push."
+              break
+            fi
+            if git push origin main; then
+              echo "changed=true" >> "$GITHUB_OUTPUT"
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::push rejected 3 times; will retry on the next scheduled run"
+              exit 1
+            fi
+            echo "Push rejected; merging origin/main and retrying (attempt $attempt)..."
+            git fetch origin main
+            if ! git merge --no-edit origin/main; then
+              git merge --abort 2>/dev/null || true
+              sleep $((attempt * 5))
+            fi
+          done
 
       - name: Trigger Windows build
         if: steps.sync.outputs.changed == 'true'

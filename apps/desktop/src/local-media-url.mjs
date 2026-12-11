@@ -5,17 +5,21 @@
 // regular file) or when there is no desktop bridge (node tests, a plain browser).
 export const LOCAL_MEDIA_SCHEME = 'claude-media:';
 
+// Windows paths come as C:\... or \\server\share\...; accept every absolute form.
+const isAbsoluteFilePath = (value) => typeof value === 'string' && (value.startsWith('/') || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\'));
+
 export function localMediaUrl(filePath, bridge = globalThis.desktop) {
-  if (typeof filePath !== 'string' || !filePath.startsWith('/') || /[\0\n\r]/.test(filePath)) return null;
+  if (!isAbsoluteFilePath(filePath) || /[\0\n\r]/.test(filePath)) return null;
   const mint = bridge?.mediaUrl;
   if (typeof mint !== 'function') return null;
   try {
     const url = mint(filePath);
-    return typeof url === 'string' && url.startsWith(`${LOCAL_MEDIA_SCHEME}//`) ? url : null;
+    return isLocalMediaUrl(url) ? url : null;
   } catch { return null; }
 }
 
-export const isLocalMediaUrl = (value) => typeof value === 'string' && value.startsWith(`${LOCAL_MEDIA_SCHEME}//`);
+// On macOS the bridge mints claude-media://; on Windows/Tauri it is the asset protocol URL.
+export const isLocalMediaUrl = (value) => typeof value === 'string' && (value.startsWith(`${LOCAL_MEDIA_SCHEME}//`) || value.startsWith('http://asset.localhost/') || value.startsWith('asset:'));
 
 /**
  * c5259f582 K / Ae (Copy image of a claude-media image): the minted image's bytes come from main as a data URL

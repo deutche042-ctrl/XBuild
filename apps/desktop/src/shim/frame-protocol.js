@@ -31,7 +31,7 @@ export function createPendingMap() {
       if (!entry) return false;
       pending.delete(frame.id);
       if (frame.ok) entry.resolve(frame.result);
-      else entry.reject(new Error(frame.error?.message ?? `desktop call failed (${frame.error?.code ?? "unknown"})`));
+      else entry.reject(Object.assign(new Error(frame.error?.message ?? `desktop call failed (${frame.error?.code ?? "unknown"})`), frame.error?.code ? { code: frame.error.code } : {}));
       return true;
     },
     rejectAll(error) {

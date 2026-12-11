@@ -56,12 +56,18 @@ function createApprovalLedger({ broadcast }) {
       pending.set(message.id, entry);
       broadcast({ ...message, kind: "request", bridgeApproval: identity, approvalConnectionEpoch: CONNECTION_EPOCH, approvalRevision: entry.approvalRevision, approvalSnapshot: snapshot() });
     },
+    peek(frame) {
+      return pending.get(frame.id) ?? null;
+    },
     /** renderer 的 respond 应答：返回要发给 core 的 entry；不存在返回 null */
     take(frame) {
       const entry = pending.get(frame.id);
       if (!entry) return null;
       pending.delete(frame.id);
       return entry;
+    },
+    clear() {
+      pending.clear();
     },
   };
 }
@@ -100,12 +106,16 @@ export function createAgentHandlers({ coreManager, settings, broadcast = () => {
     },
 
     async respond(p) {
-      const entry = ledger.take(p);
+      const entry = ledger.peek(p);
       if (!entry) {
         throw Object.assign(new Error("This request is no longer waiting."), { code: "INVALID_RESPONSE" });
       }
       // renderer 决策（accept/decline/cancel/acceptForSession）原样透传给 pi-core 审批门
-      coreManager.respondToServerRequest(entry.request.id, { decision: p.decision ?? "decline" });
+      const delivered = coreManager.respondToServerRequest(entry.request.id, { decision: p.decision ?? "decline" });
+      ledger.take(p);
+      if (!delivered) {
+        throw Object.assign(new Error("core is not running"), { code: "CORE_UNAVAILABLE" });
+      }
       return { ok: true };
     },
 
@@ -139,12 +149,13 @@ export function createAgentHandlers({ coreManager, settings, broadcast = () => {
         log(`[init] core unavailable: ${error}`);
       }
       const settingsData = await settings.read();
+      const { apiKey: storedApiKey, ...providerPublic } = settingsData.provider ?? {};
       return {
         connected,
         core: { id: "pi", engine: "pi", name: "Pi", kind: "pi" },
         host: { home: os.homedir(), platform: process.platform, osVersion: os.release(), arch: process.arch },
         account,
-        config: settingsData,
+        config: { ...settingsData, provider: { ...providerPublic, hasApiKey: typeof storedApiKey === "string" && storedApiKey !== "" } },
         models,
         approvalSnapshot: ledger.snapshot(),
         sessionOperations: [],
@@ -159,9 +170,9 @@ export function createAgentHandlers({ coreManager, settings, broadcast = () => {
     },
 
     async reconnect() {
-      // M1：单 core；重连 = 重启 core（初始化失败恢复路径）
-      coreManager.restart();
-      return { ok: true };
+      // M1：单 core；重连 = 重启 core（初始化失败恢复路径），最多等 30s 再返回快照。
+      await Promise.race([coreManager.restart(), new Promise((resolve) => setTimeout(resolve, 30000))]);
+      return await handlers.init();
     },
   };
 
@@ -170,6 +181,10 @@ export function createAgentHandlers({ coreManager, settings, broadcast = () => {
     /** core 的服务端→客户端请求（审批）入口 */
     onCoreServerRequest(message) {
       ledger.register(message);
+    },
+    /** core 生命周期事件：非 ready 状态（重启/退出）时作废旧审批，避免 id 复用误批。 */
+    onCoreState(event) {
+      if (event?.type === "core-state" && event.state !== "ready") ledger.clear();
     },
   };
 }
