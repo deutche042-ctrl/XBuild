@@ -122,6 +122,6 @@ export default defineConfig({
     },
   }],
   worker: { format: "es", plugins: () => [recordHighlightWorker()] },
-  build: { outDir: "dist" },
+  build: { outDir: "dist", sourcemap: process.env.XBUILD_SOURCEMAP === "1" },
   server: { port: 4319, strictPort: true },
 });
