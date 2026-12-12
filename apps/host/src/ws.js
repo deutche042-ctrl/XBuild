@@ -20,7 +20,7 @@ export function createBroadcastHub() {
   };
 }
 
-export async function startWsServer({ port, token, onCall, onFireAndForget, broadcastHub }) {
+export async function startWsServer({ port, token, onCall, onFireAndForget, broadcastHub, onClientReady }) {
   const wss = new WebSocketServer({ port, host: "127.0.0.1", maxPayload: 8 * 1024 * 1024 });
   const clients = new Set();
 
@@ -70,6 +70,9 @@ export async function startWsServer({ port, token, onCall, onFireAndForget, broa
           socket.isAlive = true;
           socket.on("pong", () => {
             socket.isAlive = true;
+          });
+          onClientReady?.((event) => {
+            if (socket.readyState === 1) socket.send(JSON.stringify({ event }) + "\n");
           });
           continue;
         }

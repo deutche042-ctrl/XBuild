@@ -169,6 +169,7 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
     cwd: thread.cwd,
     name: thread.name ?? null,
     archived: thread.archived ?? false,
+    historyMode: "paginated",
     createdAt: thread.createdAt ?? null,
     updatedAt: thread.updatedAt ?? null,
   });
@@ -322,6 +323,20 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
     return session;
   }
 
+  async function resumeThreadById(id) {
+    const record = meta[id];
+    if (!record?.sessionFile) throw Object.assign(new Error(`Unknown thread: ${id}`), { code: "THREAD_NOT_FOUND" });
+    const cwd = record.cwd ?? os.homedir();
+    const session = await openSession({ cwd, sessionManager: SessionManager.open(record.sessionFile) });
+    threads.set(id, {
+      thread: { ...threadResponse(record), sessionFile: record.sessionFile },
+      session,
+      unsubscribe: wireSession(id, session),
+      turnSeq: 0,
+    });
+    return threads.get(id);
+  }
+
   return {
     setServerRequestSink(fn) {
       serverRequestSink = fn;
@@ -353,9 +368,7 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
       const id = requireId(params);
       const record = meta[id];
       if (!record?.sessionFile) throw Object.assign(new Error(`Unknown thread: ${id}`), { code: "THREAD_NOT_FOUND" });
-      const cwd = record.cwd ?? os.homedir();
-      const session = await openSession({ cwd, sessionManager: SessionManager.open(record.sessionFile) });
-      threads.set(id, { thread: { ...threadResponse(record), sessionFile: record.sessionFile }, session, unsubscribe: wireSession(id, session), turnSeq: 0 });
+      await resumeThreadById(id);
       return { thread: threadResponse(record) };
     },
 
@@ -384,6 +397,27 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
       const opened = threads.get(id);
       const turns = opened ? hydrateTurns(opened.session) : [];
       return { thread: threadResponse(record), turns };
+    },
+
+    async "thread/turns/list"(params = {}) {
+      const id = requireId(params);
+      const opened = threads.get(id) ?? await resumeThreadById(id);
+      const limit = Number.isInteger(params.limit) && params.limit > 0 ? Math.min(params.limit, 1000) : 25;
+      const turns = hydrateTurns(opened.session).map((turn) => ({ ...turn, itemsView: "full" }));
+      const ordered = params.sortDirection === "asc" ? turns : [...turns].reverse();
+      return { data: ordered.slice(0, limit), nextCursor: null, backwardsCursor: null };
+    },
+
+    async "thread/items/list"(params = {}) {
+      const id = requireId(params);
+      const opened = threads.get(id) ?? await resumeThreadById(id);
+      const turns = hydrateTurns(opened.session);
+      const turn = typeof params.turnId === "string" ? turns.find((entry) => entry.id === params.turnId) : turns.at(-1);
+      const items = turn?.items ?? [];
+      return {
+        data: items.map((item) => ({ turnId: turn.id, item })),
+        nextCursor: null,
+      };
     },
 
     async "thread/name/set"(params = {}) {
@@ -542,7 +576,7 @@ export async function createPiRuntime({ dataRoot, settings, notify, log = () => 
     let current = null;
     const ensureTurn = () => {
       if (!current) {
-        current = { id: `turn-h${turns.length + 1}`, items: [], status: "completed", error: null, startedAt: null, completedAt: null, durationMs: null };
+        current = { id: `turn-h${turns.length + 1}`, items: [], itemsView: "full", status: "completed", error: null, startedAt: null, completedAt: null, durationMs: null };
         turns.push(current);
       }
       return current;

@@ -14,6 +14,7 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
   let restartTimer = null;
   const readyWaiters = [];
   let pollExit = null;
+  let currentState = "starting";
 
   const clearRestartTimer = () => {
     if (restartTimer) {
@@ -34,6 +35,7 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
     clearPoll();
     generation += 1;
     broadcast({ type: "core-state", state: "starting", generation, attempt });
+    currentState = "starting";
     const next = startCoreClient({
       command: process.execPath,
       args: [PI_CORE_ENTRY],
@@ -56,6 +58,7 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
       .then(() => {
         if (stopped || client !== next) return;
         broadcast({ type: "core-state", state: "ready", generation });
+        currentState = "ready";
         for (const resolve of readyWaiters.splice(0)) resolve();
         return next.request("health", {}, 15000);
       })
@@ -83,6 +86,7 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
     if (stopped || restartTimer) return;
     const delay = Math.min(1000 * 2 ** Math.min(attempt, 5), MAX_BACKOFF_MS);
     broadcast({ type: "core-state", state: "crashed", restartInMs: delay, error: error?.message ?? null });
+    currentState = "crashed";
     restartTimer = setTimeout(() => {
       restartTimer = null;
       spawnCore(attempt);
@@ -97,6 +101,22 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
         return Promise.reject(Object.assign(new Error("core is not running"), { code: "CORE_UNAVAILABLE" }));
       }
       return client.request(method, params, timeoutMs);
+    },
+    waitUntilReady(timeoutMs = 30000) {
+      if (stopped) return Promise.reject(Object.assign(new Error("core manager stopped"), { code: "CORE_STOPPED" }));
+      if (currentState === "ready" && client?.alive) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const index = readyWaiters.indexOf(onReady);
+          if (index >= 0) readyWaiters.splice(index, 1);
+          reject(Object.assign(new Error("core ready timeout"), { code: "CORE_READY_TIMEOUT" }));
+        }, timeoutMs);
+        const onReady = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        readyWaiters.push(onReady);
+      });
     },
     notify(method, params) {
       client?.notify(method, params);
@@ -116,6 +136,7 @@ export function startCoreManager({ dataRoot, settings, broadcast, log = () => {}
     },
     stop() {
       stopped = true;
+      currentState = "stopped";
       clearRestartTimer();
       clearPoll();
       client?.stop();

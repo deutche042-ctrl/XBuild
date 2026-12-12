@@ -32,7 +32,9 @@ const dataRoot = path.resolve(process.env.XBUILD_DATA || defaultDataRoot);
 const hub = createBroadcastHub();
 // core 事件 → renderer 事件形状：协议通知用 kind:"notification"（与 OCD 桥一致），其余原样。
 let coreLifecycleSink = null;
+let latestCoreState = null;
 const coreBroadcast = (event) => {
+  if (event?.type === "core-state") latestCoreState = event;
   coreLifecycleSink?.(event);
   if (event?.type === "core-event") hub.broadcast({ kind: "notification", method: event.method, params: event.params });
   else hub.broadcast(event);
@@ -78,6 +80,9 @@ const server = await startWsServer({
     invoke(action, params).catch((error) => log(`[host] fire-and-forget ${action} failed: ${error.message}`));
   },
   broadcastHub: hub,
+  onClientReady: (send) => {
+    if (latestCoreState) send(latestCoreState);
+  },
 });
 
 process.stdout.write(`XBUILD_READY ${JSON.stringify({ port: server.port, token: server.token })}\n`);

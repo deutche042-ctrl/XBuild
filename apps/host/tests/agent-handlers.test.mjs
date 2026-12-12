@@ -12,6 +12,7 @@ function fakeCoreManager() {
     request: async (method, params) => ({ method, params }),
     respondToServerRequest(id, result) {
       sentResponses.push({ id, result });
+      return true;
     },
   };
 }

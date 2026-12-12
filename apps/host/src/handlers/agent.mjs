@@ -2,6 +2,7 @@
 // 契约：docs/protocols/desktop-actions.md 与 docs/protocols/core-protocol.md。
 import os from "node:os";
 import { randomUUID } from "node:crypto";
+import { desktopStateOf, publicSettingsOf } from "./settings.mjs";
 
 // renderer 可透传的 core 方法白名单（docs/protocols/core-protocol.md M1 节）。
 const ALLOWED_CORE_METHODS = new Set([
@@ -130,8 +131,27 @@ export function createAgentHandlers({ coreManager, settings, broadcast = () => {
     },
 
     async "session-rail-meta"() {
-      // M1：桌面侧会话元数据（置顶/分组等）为空形状；Task 9 按 renderer 实际读取回填。
       return {};
+    },
+
+    async "session-action"(p = {}) {
+      if (p.operation !== "fork") {
+        throw Object.assign(new Error(`Unsupported session operation: ${String(p.operation)}`), { code: "UNSUPPORTED_OPERATION" });
+      }
+      if (typeof p.threadId !== "string" || p.threadId === "") {
+        throw Object.assign(new Error("threadId is required"), { code: "INVALID_PARAMS" });
+      }
+      const original = await coreRequest("thread/read", { threadId: p.threadId, includeTurns: false }, 30000);
+      const cwd = typeof original?.thread?.cwd === "string" ? original.thread.cwd : undefined;
+      const started = await coreRequest("thread/start", cwd ? { cwd } : {}, 30000);
+      return {
+        thread: threadRow(started.thread),
+        sessionMetadata: {
+          forkedFrom: p.threadId,
+          ...(cwd ? { originCwd: cwd } : {}),
+        },
+        warning: "Fork created as a new Pi session; the upstream Pi SDK does not expose transcript forking.",
+      };
     },
 
     async init() {
@@ -139,23 +159,64 @@ export function createAgentHandlers({ coreManager, settings, broadcast = () => {
       let models = [];
       let error = null;
       let account = null;
+      let threadRows = [];
       try {
+        await coreManager.waitUntilReady?.(30000);
         const modelsResult = await coreRequest("model/list", {}, 15000);
         models = modelsResult?.models ?? [];
         account = await coreRequest("account/read", {}, 15000).catch(() => null);
+        const listed = await coreRequest("thread/list", { limit: 200 }, 30000);
+        threadRows = Array.isArray(listed?.data) ? listed.data : [];
         connected = true;
       } catch (err) {
         error = err.message;
         log(`[init] core unavailable: ${error}`);
       }
       const settingsData = await settings.read();
-      const { apiKey: storedApiKey, ...providerPublic } = settingsData.provider ?? {};
+      const desktopState = desktopStateOf(settingsData);
+      const knownThreads = new Map();
+      for (const row of threadRows) {
+        if (row && typeof row.id === "string") knownThreads.set(row.id, row);
+      }
+      const threadIds = threadRows.filter((row) => row && !row.archived).map((row) => row.id).filter(Boolean);
+      const archivedThreadIds = threadRows.filter((row) => row?.archived).map((row) => row.id).filter(Boolean);
+      const threadMetadata = Object.fromEntries(threadRows.map((row) => [row.id, {
+        id: row.id,
+        cwd: typeof row.cwd === "string" ? row.cwd : "",
+        name: typeof row.name === "string" ? row.name : null,
+        updatedAt: Number(row.updatedAt) || null,
+        createdAt: Number(row.createdAt) || null,
+      }]));
+      const config = {
+        ...publicSettingsOf(settingsData),
+        ...desktopState,
+        sidebarRevision: desktopState.revision,
+        threadIds: threadIds.length ? threadIds : (Array.isArray(settingsData.threadIds) ? settingsData.threadIds : []),
+        archivedThreadIds: threadRows.length ? archivedThreadIds : (Array.isArray(settingsData.archivedThreadIds) ? settingsData.archivedThreadIds : []),
+        threadMetadata: threadRows.length ? threadMetadata : (settingsData.threadMetadata ?? {}),
+      };
+      for (const id of [...config.threadIds, ...config.archivedThreadIds]) {
+        if (!knownThreads.has(id) && settingsData.threadMetadata?.[id]) knownThreads.set(id, settingsData.threadMetadata[id]);
+      }
       return {
         connected,
-        core: { id: "pi", engine: "pi", name: "Pi", kind: "pi" },
+        core: {
+          id: "pi",
+          engine: "pi",
+          name: "Pi",
+          kind: "pi",
+          capabilities: {
+            generatesTitles: false,
+            titleRequest: false,
+            btwChildSessions: false,
+            goals: false,
+            sideQuestions: false,
+            permissionHints: false,
+          },
+        },
         host: { home: os.homedir(), platform: process.platform, osVersion: os.release(), arch: process.arch },
         account,
-        config: { ...settingsData, provider: { ...providerPublic, hasApiKey: typeof storedApiKey === "string" && storedApiKey !== "" } },
+        config,
         models,
         approvalSnapshot: ledger.snapshot(),
         sessionOperations: [],
