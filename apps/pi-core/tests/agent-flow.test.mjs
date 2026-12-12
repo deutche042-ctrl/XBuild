@@ -117,6 +117,40 @@ test("chat loop end to end over the fake provider", async () => {
   }
 });
 
+test("resumed history serves paginated turns from the live session", async () => {
+  const { server, port } = await startFakeProvider({ chunks: ["history"] });
+  const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xbuild-history-"));
+  const core = startPiCore({ dataRoot, settings: { provider: { baseUrl: `http://127.0.0.1:${port}`, apiKey: "test-key", model: "fake-model" } } });
+  try {
+    core.send(HANDSHAKE);
+    await core.until((f) => f.id === 1);
+    core.send({ method: "initialized", params: {} });
+
+    core.send({ id: 10, method: "thread/start", params: { cwd: dataRoot } });
+    const started = await core.until((f) => f.id === 10);
+    const threadId = started.result.thread.id;
+
+    core.send({ id: 11, method: "turn/start", params: { threadId, input: [{ type: "text", text: "remember this" }] } });
+    await core.until((f) => f.id === 11);
+    await core.until((f) => f.method === "turn/completed", 30000);
+
+    core.send({ id: 12, method: "thread/resume", params: { threadId } });
+    const resumed = await core.until((f) => f.id === 12);
+    assert.equal(resumed.result.thread.id, threadId);
+
+    core.send({ id: 13, method: "thread/turns/list", params: { threadId, limit: 25, sortDirection: "desc", itemsView: "full" } });
+    const page = await core.until((f) => f.id === 13);
+    assert.equal(page.error, undefined, JSON.stringify(page.error));
+    assert.ok(Array.isArray(page.result.data), "turn page data");
+    assert.ok(page.result.data.length >= 1, "completed turn is returned");
+    assert.equal(page.result.data[0].itemsView, "full");
+    assert.ok(page.result.data[0].items.some((item) => item.type === "agentMessage" && item.text === "history"));
+  } finally {
+    core.child.kill();
+    server.close();
+  }
+});
+
 test("provider missing yields explicit PROVIDER_NOT_CONFIGURED", async () => {
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), "xbuild-noprov-"));
   const core = startPiCore({ dataRoot, settings: {} });
