@@ -26,9 +26,20 @@ export function useLayerOwnerWindow() {
   return globalThis.window;
 }
 
-// shared-0 LA (exported Ju): the official render-error report goes to the desktop's error telemetry. This host sends no
-// telemetry (D17), so a caught render error is recorded nowhere; React's own console report is unchanged.
-export function reportRenderError() {}
+// shared-0 LA (exported Ju): the official render-error report goes to desktop telemetry. This host sends no telemetry,
+// but it keeps a local, actionable diagnostic in the host log so packaged render failures can be investigated.
+export function reportRenderError(error, context = {}) {
+  try { console.error('[render-error]', error, context); } catch {}
+  try {
+    const detail = {
+      name: typeof error?.name === 'string' ? error.name : 'Error',
+      message: typeof error?.message === 'string' ? error.message : String(error ?? ''),
+      stack: typeof error?.stack === 'string' ? error.stack.slice(0, 20000) : '',
+      context,
+    };
+    void globalThis.window?.desktop?.call?.('render-error', detail)?.catch?.(() => {});
+  } catch {}
+}
 
 // c3320899b i (exported n): `(flag, viewKey, enabled)`, a GrowthBook value pinned for one view. There is no GrowthBook
 // here; the host's answers live in one table for every generated area (host-growthbook.mjs), and an unknown flag is off.

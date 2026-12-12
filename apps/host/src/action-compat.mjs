@@ -15,6 +15,7 @@ export const IMPLEMENTED_ACTIONS = new Set([
   "resume-sessions",
   "session-rail-meta",
   "session-action",
+  "render-error",
   "settings",
   "sidebar-state",
   "session-ack",
@@ -51,14 +52,17 @@ export const GRACEFUL_ACTIONS = new Set([
   "custom-commands",
   "customize",
   "delete",
+  "default-browser-name",
   "desktop-edit-config",
   "desktop-free-disk-space",
   "detected-projects",
+  "dictation",
   "discard",
   "dismiss-recent-folder",
   "extensions",
   "external",
   "file",
+  "file-edit-dirty",
   "file:document-bytes",
   "file:edit-read",
   "file:folder-offer",
@@ -172,6 +176,7 @@ export const GRACEFUL_ACTIONS = new Set([
   "task-backlog-dismiss",
   "task-backlog-file",
   "task-backlog-list",
+  "task-proposals",
   "test",
   "thread-search",
   "thread-tools",
@@ -201,6 +206,23 @@ export const GRACEFUL_ACTIONS = new Set([
   "workspace-pull-request",
   "worktree-remove",
   "worktree-status",
+  "window-layout",
+  "split-menu-state",
+  "terminal:hello",
+  "terminal:create",
+  "terminal:attach",
+  "terminal:wait",
+  "terminal:run",
+  "terminal:adopt",
+  "terminal:close",
+  "terminal:rename",
+  "terminal:restart",
+  "terminal:resize",
+  "terminal:detach",
+  "terminal:clear",
+  "terminal:paths",
+  "terminal:probe",
+  "terminal:ready",
 ]);
 
 export function classifyRendererAction(action) {
@@ -224,6 +246,9 @@ function gracefulDefault(action, params = {}) {
     return { cwd: typeof params.cwd === "string" && params.cwd ? params.cwd : path.join(os.homedir(), "Documents", "XBuild") };
   }
   if (action === "external") return { opened: false, url: typeof params.url === "string" ? params.url : null };
+  if (action === "default-browser-name") return null;
+  if (action === "dictation") return { available: false, reason: null, devices: [] };
+  if (action === "task-proposals") return {};
   if (action === "folder" || action === "local-projects") {
     return { canceled: true, cwd: "", path: null, projects: [], data: [], items: [] };
   }
@@ -277,5 +302,14 @@ export function createCompatibilityHandlers() {
   for (const action of GRACEFUL_ACTIONS) {
     handlers[action] = async (params) => gracefulDefault(action, params);
   }
+  handlers["render-error"] = async (params) => {
+    const detail = {
+      message: typeof params?.message === "string" ? params.message : "unknown render error",
+      stack: typeof params?.stack === "string" ? params.stack : "",
+      context: params?.context ?? {},
+    };
+    process.stderr.write(`[renderer] ${JSON.stringify(detail)}\n`);
+    return { ok: true };
+  };
   return handlers;
 }

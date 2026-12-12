@@ -42,3 +42,15 @@ test("every static renderer call action is implemented or explicitly degradable"
   const missing = actions.filter((action) => !classifyRendererAction(action));
   assert.deepEqual(missing, [], `unclassified renderer actions: ${missing.join(", ")}`);
 });
+
+test("dynamic startup and fire-and-forget actions are explicitly degradable", () => {
+  const dynamic = [
+    "default-browser-name", "dictation", "file-edit-dirty", "render-error",
+    "split-menu-state", "task-proposals", "window-layout",
+    "terminal:hello", "terminal:create", "terminal:attach", "terminal:wait", "terminal:run",
+    "terminal:adopt", "terminal:close", "terminal:rename", "terminal:restart", "terminal:resize",
+    "terminal:detach", "terminal:clear", "terminal:paths", "terminal:probe", "terminal:ready",
+  ];
+  const missing = dynamic.filter((action) => !classifyRendererAction(action));
+  assert.deepEqual(missing, [], `unclassified dynamic actions: ${missing.join(", ")}`);
+});
