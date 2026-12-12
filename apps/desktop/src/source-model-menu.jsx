@@ -53,7 +53,7 @@ export function SourceModelMenu({
   effort = null,
   // OpenCode: the providers first, each one's models in a submenu (model-menu-model.mjs modelProviderGroups);
   // a catalog of one provider keeps the flat menu.
-  groupByProvider = false,
+  groupByProvider = false, onRefresh, refreshing = false,
 }) {
   const severalSpeeds = Array.isArray(speedTiers) && speedTiers.length > 1 && !!onSpeedChange;
   const shaped = useMemo(() => shapeModelCatalog({ models, selected, defaultModel }), [models, selected, defaultModel]);
@@ -79,7 +79,7 @@ export function SourceModelMenu({
       {...(digit !== undefined ? { role: "menuitemradio", "aria-checked": active, "aria-keyshortcuts": String(digit) } : {})}
       data-model-id={id} digit={digit}
       trailing={trailing} onClick={() => pick(model)}>
-      <span className="sm-model-name"><span className="sm-model-label">{modelName(model)}</span>{typeof model.badge?.message === "string" && model.badge.message && <span className="sm-model-badge">{model.badge.message}</span>}</span>
+      <span className="sm-model-name"><span className="sm-model-label">{modelName(model)}</span>{[model.group === "auto" ? t("Automatic") : model.group, typeof model.ratio === "number" ? `×${model.ratio}` : null, ...(model.tags ?? []), model.badge?.message].filter(Boolean).map((text, index) => <span key={index} className="sm-model-badge">{text}</span>)}</span>
     </SourceMenu.Item>);
   };
   const groupRow = (digits) => (model, main) => row({ ...model, displayName: providerModelName(model) }, main, digits);
@@ -115,6 +115,7 @@ export function SourceModelMenu({
 
   return <SourceMenu.Popup anchor={anchor} side="top" align="end" label={t("Models")} dataCds="ModelSelector"
     className="sm-model-menu" onClose={onClose} initialHighlight={initialHighlight}>
+    {onRefresh && <SourceMenu.Item icon="ArrowClockwise" disabled={refreshing} onClick={onRefresh}>{t(models.some(entry => entry.cached) ? "Refresh cached models" : "Refresh models")}</SourceMenu.Item>}
     {groups
       ? <SourceMenu.Group>{unlisted.map((model) => row(model, false))}{groups.map(providerRow)}</SourceMenu.Group>
       : <SourceMenu.Group>{primary.map((model) => row(model, true))}</SourceMenu.Group>}

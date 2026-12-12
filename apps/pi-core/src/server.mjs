@@ -3,27 +3,19 @@
 import { createFrameReader } from "./records.mjs";
 import { createPiRuntime } from "./pi-adapter.mjs";
 import { readInjectedSettings } from "./settings.mjs";
-import os from "node:os";
-import path from "node:path";
-
-// Keep stdout protocol-pure even if a dependency logs through console.
-console.log = console.info = console.debug = (...args) => console.error(...args);
 
 const VERSION = "4.0.0";
 const SERVER_INFO = { model: null, models: [], approvalPolicy: "on-request", version: VERSION };
 const log = (message) => process.stderr.write(`[pi-core] ${message}\n`);
 
-const defaultDataRoot = process.platform === "win32"
-  ? path.join(process.env.APPDATA ?? os.homedir(), "XBuild")
-  : `${process.env.HOME}/Library/Application Support/XBuild`;
-const dataRoot = process.env.XBUILD_DATA ?? defaultDataRoot;
+const dataRoot = process.env.XBUILD_DATA ?? `${process.env.HOME}/Library/Application Support/XBuild`;
 const settings = readInjectedSettings();
+delete process.env.XBUILD_SETTINGS;
 
 let runtime = null;
 try {
   runtime = await createPiRuntime({ dataRoot, settings, notify: (frame) => send(frame), log });
-  // 审批请求必须以服务端→客户端请求帧发往 host（此前 sink 从未接上，审批永远超时拒绝）。
-  runtime.setServerRequestSink(send);
+  runtime.setServerRequestSink((frame) => send(frame));
   SERVER_INFO.model = runtime.providerModel;
   log(`runtime ready (provider configured: ${runtime.providerConfigured})`);
 } catch (error) {
@@ -32,22 +24,14 @@ try {
 }
 
 function send(frame) {
-  if (!process.stdout.write(JSON.stringify(frame) + "\n")) {
-    // 慢速 host：等 pipe drain 再继续读帧，避免无限堆积。
-    process.stdin.pause();
-    process.stdout.once("drain", () => process.stdin.resume());
-  }
+  process.stdout.write(JSON.stringify(frame) + "\n");
 }
-process.stdout.on("error", (error) => {
-  if (error.code === "EPIPE") process.exit(0);
-  log(`stdout error: ${error.message}`);
-});
 const respond = (id, result) => send({ id, result });
 const respondError = (id, code, message) => send({ id, error: { code, message } });
 
 let initialized = false;
 
-const reader = createFrameReader(process.stdin, (frame, error) => {
+createFrameReader(process.stdin, (frame, error) => {
   if (error) {
     log(`bad frame: ${error.message}`);
     return;
@@ -73,14 +57,14 @@ const reader = createFrameReader(process.stdin, (frame, error) => {
         if (!runtime) {
           return respondError(frame.id, "CORE_INIT_FAILED", "pi runtime failed to initialize; see host logs");
         }
-        const handler = Object.hasOwn(runtime, frame.method) ? runtime[frame.method] : undefined;
+        const handler = runtime[frame.method];
         if (typeof handler !== "function") {
           return respondError(frame.id, "NOT_IMPLEMENTED", frame.method);
         }
         return Promise.resolve()
           .then(() => handler.call(runtime, frame.params ?? {}))
           .then((result) => respond(frame.id, result))
-          .catch((err) => respondError(frame.id, typeof err?.code === "string" ? err.code : "INTERNAL", String(err?.message ?? err)));
+          .catch((err) => respondError(frame.id, err?.code ?? "INTERNAL", String(err?.message ?? err)));
       }
     }
   }
@@ -96,15 +80,4 @@ const reader = createFrameReader(process.stdin, (frame, error) => {
     return;
   }
   log(`unknown notification: ${String(frame.method)}`);
-});
-
-// host 死亡或关闭 stdin 时优雅退出，避免成为孤儿进程。
-process.stdin.on("end", () => {
-  reader.end();
-  try {
-    runtime?.dispose?.();
-  } catch {}
-  process.exitCode = 0;
-  // 兜底：SDK 若持有未清理句柄，5 秒后强制退出。
-  setTimeout(() => process.exit(0), 5000).unref();
 });

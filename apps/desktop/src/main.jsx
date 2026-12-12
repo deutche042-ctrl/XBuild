@@ -943,6 +943,12 @@ function App({ side = 0, initialSession = null }) {
   });
   const commitLock = useRef(false);
   const preferenceRevision = useRef(0);
+  const modelCatalogRevision = useRef(0);
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false);
+  const refreshXiatianCatalog = () => {
+    setRefreshingCatalog(true);
+    call("xiatian-account", { op: "catalog" }).catch(error => setError(t(error.message))).finally(() => setRefreshingCatalog(false));
+  };
   const transcriptRef = useRef(null),
     // R09: the ⌘F find bar (SourceFindBar), mounted outside the keyed transcript.
     findBarRef = useRef(null),
@@ -2007,13 +2013,17 @@ function App({ side = 0, initialSession = null }) {
   // catalog that arrived after init falls back to the catalog default instead of "Default model".
   // A model removed in Settings › Models (removedByUser) is left the same way, for the default or the first one kept.
   useEffect(() => {
-    if (!models.length || models.some((m) => m.model === model && !m.removedByUser)) return;
+    if (!models.length) {
+      if (boot?.config?.defaultProviderId === "xiatianai" && model) setModel("");
+      return;
+    }
+    if (models.some((m) => m.model === model && !m.removedByUser)) return;
     const kept = models.filter((m) => !m.removedByUser && !m.hidden);
     const fallback = kept.find((m) => m.isDefault) || kept[0] || models.find((m) => m.isDefault) || models[0];
     if (fallback.model === model) return;
     setModel(fallback.model);
     setEffort((value) => fallback.supportedReasoningEfforts?.some((e) => e.reasoningEffort === value) ? value : fallback.defaultReasoningEffort || "medium");
-  }, [models, model]);
+  }, [models, model, boot?.config?.defaultProviderId]);
   // Settings › Code › Dynamic workflows in effect (the environment and managed settings main reported win).
   // Saved workflows as /<name> (Claude Code getWorkflowCommands) while OpenClaude Desktop's engine runs this core's workflows:
   // its Workflow tool runs them by name.
@@ -3077,6 +3087,13 @@ function App({ side = 0, initialSession = null }) {
         setSessions((rows) => rows.map((row) => row.id === e.params.threadId ? { ...row, codeDesktop: { ...row.codeDesktop, pr: e.params.pr }, prState: row.prState ?? "open", prLink: typeof e.params.pr.url === "string" ? e.params.pr.url : row.prLink ?? null } : row));
       if (e.method === "account/rateLimits/updated") setPlanLimits((previous) => mergeRateLimits(previous, e.params?.rateLimits));
       if (e.method === "account/updated" || e.kind === "connection") setPlanLimits(null);
+      if (e.kind === "account/updated") {
+        const revision = ++modelCatalogRevision.current;
+        rpc("model/list", {}).then(({ models, defaultModel, providerId }) => {
+          setBoot(previous => previous && revision === modelCatalogRevision.current
+            ? { ...previous, models, config: { ...previous.config, model: defaultModel, defaultProviderId: providerId } } : previous);
+        }).catch(() => {});
+      }
       // An early account event must not turn a null boot into a partial one: that ends modelsLoading with no
       // catalog ('Default model', disabled) while model/list is still pending. init returns both snapshots.
       if(e.kind==='account-auth')setBoot(b=>b&&({...b,auth:e.auth}));
@@ -3951,13 +3968,14 @@ function App({ side = 0, initialSession = null }) {
   }
   // `permission`: a turn sent right after a mode change in the same handler (the plan handoff), before the
   // re-render that makes it the effective permission.
-  function turnOptions(turnCwd, permission = effectivePermission, { keyword = false } = {}) {
+  function turnOptions(turnCwd, permission = effectivePermission, { keyword = false, modelId = model } = {}) {
     // A listed model with no effort levels (a relay or custom-provider model) runs at its own default, as the composer's
     // 'Model default' chip says: no saved effort goes with it.
-    const listed = models.find((entry) => entry.model === model || entry.id === model);
+    const listed = models.find((entry) => entry.model === modelId || entry.id === modelId);
     const effortless = !!listed && !(Array.isArray(listed.supportedReasoningEfforts) && listed.supportedReasoningEfforts.length);
     const options = {
-      model: model || null,
+      model: modelId || null,
+      ...(["xiatianai", "xbuild-default"].includes(listed?.provider) ? { modelRoute: listed.route } : {}),
       serviceTier,
       // Ultracode runs at xhigh (model-menu-model.mjs coreEffort).
       effort: effortless ? null : coreEffort(effort) || null,
@@ -4023,7 +4041,7 @@ function App({ side = 0, initialSession = null }) {
     if (stopLive.current.active?.[id]) return;
     try {
       setTurnRequested(id);
-      await rpc("turn/start", { threadId: id, input, ...turnOptions(workdir || cwd), model: nextModel });
+      await rpc("turn/start", { threadId: id, input, ...turnOptions(workdir || cwd, effectivePermission, { modelId: nextModel }) });
     } catch (e) {
       setTurnRequested((value) => value === id ? null : value);
       setError(e.message);
@@ -4515,13 +4533,14 @@ function App({ side = 0, initialSession = null }) {
         const startParams = {
           cwd: turnCwd,
           model: model || null,
+          ...(["xiatianai", "xbuild-default"].includes(chosen?.provider) ? { modelRoute: chosen.route } : {}),
           serviceTier,
           ...threadPermissionParams({permission: effectivePermission, mode, ...permissionHints()}),
           // Codex only: the DeepSeek core honors developerInstructions (structured.js, for workflow agents), and its
           // persona and custom instructions come from the profile and codeDesktop.customization instead.
           codeDesktop: chatLane.startDesktop({ surface: mode, ...(projectDraftId ? { projectId: projectDraftId } : {}), ...(selectedEnvironment ? { environmentId: selectedEnvironment.id } : {}) }),
           ...(mode !== 'code' ? { developerInstructions: surfaceInstructions(mode) } : coreSupports(boot?.core, "customization") ? {} : { developerInstructions:
-            "You are the assistant in OpenClaude Desktop, a local desktop client. Follow the user language. When asked for a plan, use the plan tool. Do not claim to be Claude." }),
+            "You are the assistant in XBuild, a local desktop client. Follow the user's language." }),
         };
         // The draft's turned-off tools (Add › Tools); main saves them as the new session's.
         if (toolSelection) startParams.codeDesktop = { ...startParams.codeDesktop, tools: sessionTools };
@@ -4721,7 +4740,7 @@ function App({ side = 0, initialSession = null }) {
     const stopForkToast = operation === "fork" ? forkingToast() : () => {};
     let thrown;
     try {
-      const result = await call("session-action", {operation, threadId:id, permission: effectivePermission, afterPlan: afterPlan.current, mode, expected, ...extra}).catch((error) => { thrown = error; throw error; });
+      const result = await call("session-action", {operation, threadId:id, model, modelRoute: chosen?.route, permission: effectivePermission, afterPlan: afterPlan.current, mode, expected, ...extra}).catch((error) => { thrown = error; throw error; });
       if (operation === "fork") {
         const fork = result.thread;
         recordForkPoint(id, fork.id, null);
@@ -4747,10 +4766,11 @@ function App({ side = 0, initialSession = null }) {
       const startParams = {
         cwd: old.cwd || workdir,
         model: model || null,
+        ...(["xiatianai", "xbuild-default"].includes(chosen?.provider) ? { modelRoute: chosen.route } : {}),
         serviceTier,
         ...threadPermissionParams({ permission: effectivePermission, mode, ...permissionHints() }),
         ...(coreSupports(boot?.core, "customization") ? {} : { developerInstructions:
-          "You are the assistant in OpenClaude Desktop, a local desktop client. Follow the user language. When asked for a plan, use the plan tool. Do not claim to be Claude." }),
+          "You are the assistant in XBuild, a local desktop client. Follow the user's language." }),
       };
       const tools = toolSelection ? normalizeSelection(boot?.config?.threadTools?.[origin]) : null;
       if (tools) startParams.codeDesktop = { ...startParams.codeDesktop, tools };
@@ -5593,8 +5613,17 @@ function App({ side = 0, initialSession = null }) {
     }
   }
   // A model (and its effort) picked in the composer: the open session's own (sessionMetadata), or on Home the default.
-  function chooseModel(choice) {
+  async function chooseModel(choice) {
     const id = currentRef.current;
+    const route = models.find(entry => entry.id === choice.model && ["xiatianai", "xbuild-default"].includes(entry.provider))?.route;
+    if (route) {
+      await call("xiatian-account", { op: "use-model", model: choice.model, modelRoute: route });
+      if (currentRef.current !== id) return;
+      if (!id) {
+        setModel(choice.model);
+        return;
+      }
+    }
     if (!id) return updatePreferences(choice);
     const next = { id, model: choice.model ?? sessionModel.current?.model ?? model, effort: choice.effort ?? sessionModel.current?.effort ?? effort };
     sessionModel.current = next;
@@ -6090,9 +6119,7 @@ function App({ side = 0, initialSession = null }) {
     if (!switchCtx?.switching) setLoading(true);
     resumed.current.clear();
     try {
-      let b = await call("reconnect", options?.carryBypass === true ? { carryBypass: true, carryCwd: options.carryCwd, carrySession: options.carrySession } : undefined);
-      // Older hosts answer {ok:true}; never let that replace the boot snapshot.
-      if (!b || typeof b !== "object" || typeof b.connected !== "boolean") b = await call("init");
+      const b = await call("reconnect", options?.carryBypass === true ? { carryBypass: true, carryCwd: options.carryCwd, carrySession: options.carrySession } : undefined);
       if (b.approvalSnapshot)
         dispatch({ event: { ...b.approvalSnapshot, kind: "approval-snapshot" } });
       for (const notice of Array.isArray(b.connectionNotices) ? b.connectionNotices : []) dispatch({ event: notice });
@@ -7367,7 +7394,8 @@ function App({ side = 0, initialSession = null }) {
       permission={boot || initSettled ? effectivePermission : null}
       permissionOpen={menu?.kind === "permission"}
       modelOpen={menu?.kind === "model"}
-      modelsLoading={boot === null && !initSettled}
+      modelsLoading={boot === null}
+      canRefreshModels={["xiatianai", "xbuild-default"].includes(boot?.config?.defaultProviderId)}
       menuKind={menu?.kind}
       worktree={worktree}
       setWorktree={setWorktree}
@@ -7485,7 +7513,7 @@ function App({ side = 0, initialSession = null }) {
         // once init settled without a list (core not connected, or the read failed) "Couldn’t load your sessions"
         // with Try again: read the list again on a live core, else reconnect (which reads it).
         loading={!sessionsLoaded && (!initSettled || loading)}
-        loadFailed={!sessionsLoaded && initSettled && (boot === null || !!boot.connected)}
+        loadFailed={!sessionsLoaded && initSettled}
         onRetryLoad={() => boot?.connected ? loadSessions(boot).catch((error) => setError(error.message)) : reconnect()}
         unarchiving={unarchiving}
         onSessionAction={sessionAction} onConfirmDelete={(target) => requestSessionDelete(target)}
@@ -8127,7 +8155,7 @@ function App({ side = 0, initialSession = null }) {
               </SourceSurfaceHome>
             ) : section === 'sessions' && mode === 'code' ? <SourceSessionsPage key={`${coreEngine(boot?.core)}:${historyAt}`} scopeKey={coreEngine(boot?.core)} historyKey={history[historyAt]?.key}
               sessions={sidebarSessions} state={state} metadata={shownSessionMetadata} repoIdentities={repoIdentities} engine={boot?.core}
-              initialSurface={sessionsPageSurface} onSurfaceChange={surface=>{setSessionsPageSurface(surface);setHistory(entries=>replaceSessionsPageSurface(entries,historyAt,surface));}} loading={!sessionsLoaded && (!initSettled || loading)} loadFailed={!sessionsLoaded && initSettled && (boot === null || !!boot.connected)}
+              initialSurface={sessionsPageSurface} onSurfaceChange={surface=>{setSessionsPageSurface(surface);setHistory(entries=>replaceSessionsPageSurface(entries,historyAt,surface));}} loading={!sessionsLoaded && (!initSettled || loading)} loadFailed={!sessionsLoaded && initSettled}
               menuSessionId={menu?.kind === "session" ? menu.data?.id : undefined}
               onOpen={id=>navigate(id)} onNew={()=>navigate(null)} onSessionMenu={(session,anchor,entry)=>openMenu("session",anchor,session,entry)}
             /> : section === 'chats' && mode === 'chat' ? <SourceChatsPage sessions={sessions} state={state} metadata={shownSessionMetadata}
@@ -8177,7 +8205,7 @@ function App({ side = 0, initialSession = null }) {
       {issuePicker && issueFolder && <SourceGithubIssuePicker open onClose={() => { setIssuePicker(false); requestAnimationFrame(() => textarea.current?.focus()); }} onSelect={pickIssue}
         load={(query) => call("github-issues", { operation: "list", cwd: issueFolder, query })} />}
       {shownBypass.value && <SourceBypassDialog key={`bypass-${shownBypass.key}`} open={shownBypass.open} onExited={shownBypass.onExited} cwd={workdir || cwd} guide={bypassGuide(coreForEngine(boot?.core?.engine))} onConfirm={bypassMode.confirm} onClose={bypassMode.cancel}/> }
-      {menu?.kind === "model" ? <SourceModelMenu key={menu.token ?? "model"} anchor={menu.anchor} models={models} selected={model} groupByProvider={modelMenuByProvider} defaultModel={boot?.config?.model || null} onSelect={m => { Promise.resolve(chooseModel({model:m.model, effort:m.defaultReasoningEffort})).catch(e=>setError(e.message)); }} fastTier={fastTier} fastMode={fastEnabled} speedTiers={speedTiers} speed={activeTier?.key ?? STANDARD_SPEED} onSpeedChange={value=>changeSpeed(value).catch(e=>setError(e.message))} fastDisabled={fastSaving || sending || !boot?.connected} fastSaving={fastSaving} onFastModeChange={value=>changeFastMode(value).catch(e=>setError(e.message))} onClose={closeMenu} initialHighlight={menu.entry}
+      {menu?.kind === "model" ? <SourceModelMenu key={menu.token ?? "model"} anchor={menu.anchor} models={models} selected={model} groupByProvider={modelMenuByProvider} onRefresh={["xiatianai", "xbuild-default"].includes(boot?.config?.defaultProviderId) ? refreshXiatianCatalog : undefined} refreshing={refreshingCatalog} defaultModel={boot?.config?.model || null} onSelect={m => { Promise.resolve(chooseModel({model:m.model, effort:m.defaultReasoningEffort})).catch(e=>setError(e.message)); }} fastTier={fastTier} fastMode={fastEnabled} speedTiers={speedTiers} speed={activeTier?.key ?? STANDARD_SPEED} onSpeedChange={value=>changeSpeed(value).catch(e=>setError(e.message))} fastDisabled={fastSaving || sending || !boot?.connected} fastSaving={fastSaving} onFastModeChange={value=>changeFastMode(value).catch(e=>setError(e.message))} onClose={closeMenu} initialHighlight={menu.entry}
         effort={menu.anchor?.closest?.("[data-env-bar-host], .sc-composer") && efforts.length > 0 ? { levels: markDefaultEffort(efforts, chosen?.defaultReasoningEffort), value: effort, onPick: pickEffort } : null} /> : menu?.kind === "permission" ? <SourcePermissionMenu key={menu.token ?? "permission"} anchor={menu.anchor} value={effectivePermission} defaultValue={permission} bypassEnabled={bypassMode.available} bypassKept={bypassMode.kept}
         bypassOffer={bypassOffer({ enabled: bypassOptIn && !bypassRefusal, availability: bypassOptIn ? bypassRefusal : bypassRequirements })}
         onEnableBypass={() => { closeMenu(); setSettings("code#bypass"); }} onChange={value => bypassMode.select(value)} onClose={closeMenu} onSelectComplete={() => textarea.current?.focus()} initialHighlight={menu.entry}

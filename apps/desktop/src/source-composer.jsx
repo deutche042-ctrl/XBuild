@@ -166,7 +166,7 @@ export function SourceComposer({
   // Esc Esc (code-workspace.js Gl): opens Rewind from an empty, idle composer; null where the session can't rewind.
   onRewind = null,
   mentions = [], mentionActions, onStop, onReconnect, reconnectLabel, warning, connectingHint, gitRequired, workdir, environmentName, environmentMenu = false, workspaceInfo, onMenu,
-  model, effort = "", permission, permissionOpen = false, modelOpen = false, modelsLoading = false, menuKind, worktree, setWorktree, usage, usageFresh = false, planUsage = null, mode = "code", onCodeMode, onMode, onFolder, surfaceFolder, surfaceFolderLabel, projectPicker = null,
+  model, effort = "", permission, permissionOpen = false, modelOpen = false, modelsLoading = false, canRefreshModels = false, menuKind, worktree, setWorktree, usage, usageFresh = false, planUsage = null, mode = "code", onCodeMode, onMode, onFolder, surfaceFolder, surfaceFolderLabel, projectPicker = null,
   folderMenu = true,
   showPet = false, showContext = showPet, onAddFolder, additionalFolders = [], onRemoveFolder, beforeComposer, afterComposer, draftGroup = null, onClearDraftGroup,
   commandContext, onCommand, commandScope, searchFiles, onMention, queueEnabled = false, placeholder,
@@ -725,22 +725,24 @@ export function SourceComposer({
   // disabled and shows a spinner with the loading label; an empty catalog shows the empty label.
   // In the environment bar it is x6's bar model trigger instead (EnvironmentModelTrigger): the effort rides in it as the
   // tail word (the model option's thinkingLabel; none for a model without levels) and its menu carries the Effort submenu.
-  const modelTriggerMenu = menuTriggerProps({ open: modelOpen, onOpen: (entry, event) => onMenu("model", event.currentTarget, undefined, entry), disabled: sending || !model || modelsLoading });
-  const modelName = model?.displayName || model?.model || t("Default model");
+  const modelDisabled = sending || (!model && !canRefreshModels) || modelsLoading;
+  const modelTriggerMenu = menuTriggerProps({ open: modelOpen, onOpen: (entry, event) => onMenu("model", event.currentTarget, undefined, entry), disabled: modelDisabled });
+  const modelName = model?.displayName || model?.name || model?.model || t("Default model");
+  const modelLabel = model?.route ? `${modelName} · ${model.route.group === "auto" ? t("Automatic") : model.route.group}` : modelName;
   const modelFastLabel = fastMode ? (speedLabel || t("Fast")) : null;
   // c9543da06 `G = se && (!e || !!W)`: a Code composer of a model with levels shows the effort in the model menu (its Effort
   // submenu) and as the pill's tail word; no separate EffortControl. Other surfaces keep the separate effort trigger.
   const effortInModel = mode === "code";
   const modelControl = environmentBar ? (
     <EnvironmentModelTrigger className="sc-model-trigger" aria-label={t("Model")} onClick={open("model")} {...modelTriggerMenu}
-      disabled={sending || !model || modelsLoading} loading={modelsLoading} loadingLabel={t("Loading models…")} name={modelName}
+      disabled={modelDisabled} loading={modelsLoading} loadingLabel={t("Loading models…")} name={modelLabel}
       fastLabel={modelFastLabel} effortLabel={effort && !noEffortLevels ? effortChip : null} effortTop={isHighestEffort(effort, model?.supportedReasoningEfforts)}
       tooltip={t("Model")} shortcut={MODEL_MENU_KEYS} tooltipOpen={menuKind ? false : undefined} />
   ) : (
     <ComposerModelTrigger className="sc-model-trigger" row={singleRowCard} aria-label={t("Model")} onClick={open("model")}
       {...modelTriggerMenu}
-      disabled={sending || !model || modelsLoading} aria-busy={modelsLoading || undefined}
-      loading={modelsLoading} loadingLabel={t("Loading models…")} name={modelName}
+      disabled={modelDisabled} aria-busy={modelsLoading || undefined}
+      loading={modelsLoading} loadingLabel={t("Loading models…")} name={modelLabel}
       fastLabel={modelFastLabel} effortLabel={effortInModel && effort && !noEffortLevels ? effortChip : null}
       effortTop={isHighestEffort(effort, model?.supportedReasoningEfforts)} />
   );

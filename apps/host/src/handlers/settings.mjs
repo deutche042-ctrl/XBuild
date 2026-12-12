@@ -1,255 +1,111 @@
-// Settings and the small persisted desktop state the renderer owns.
-// API keys stay in the local settings file and are never returned in clear text.
-const plainObject = (value) => value && typeof value === "object" && !Array.isArray(value);
-const stringArray = (value) => Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : [];
+import { sidebarConfig } from "./sidebar.mjs";
 
-export function desktopStateOf(data = {}) {
-  return {
-    revision: Number.isInteger(data.sidebarRevision) ? data.sidebarRevision : 0,
-    sessionMetadata: plainObject(data.sessionMetadata) ? data.sessionMetadata : {},
-    customGroups: Array.isArray(data.customGroups) ? data.customGroups : [],
-    sidebarSections: Array.isArray(data.sidebarSections) ? data.sidebarSections : null,
-    codexPinnedSectionId: typeof data.codexPinnedSectionId === "string" ? data.codexPinnedSectionId : null,
-    sidebarPreferences: plainObject(data.sidebarPreferences) ? data.sidebarPreferences : {},
-    pinnedOrder: stringArray(data.pinnedOrder),
-    projectOrder: stringArray(data.projectOrder),
-  };
-}
-
-export function publicSettingsOf(data = {}) {
-  const provider = plainObject(data.provider) ? data.provider : {};
-  const { apiKey: _apiKey, ...providerPublic } = provider;
-  return {
-    ...data,
-    provider: {
-      ...providerPublic,
-      baseUrl: typeof provider.baseUrl === "string" ? provider.baseUrl : "",
-      model: typeof provider.model === "string" ? provider.model : "",
-      hasApiKey: typeof provider.apiKey === "string" && provider.apiKey !== "",
-    },
-    chatTools: plainObject(data.chatTools) ? data.chatTools : {},
-  };
-}
-
-export function createSettingsHandlers({ settings, coreManager, broadcast = () => {} }) {
-  const publicSettings = async () => publicSettingsOf(await settings.read());
-
-  const saveProvider = async (provider) => {
+// 设置相关 desktop actions。API key 只落本地 settings 文件，不回传明文（安全约束）。
+export function createSettingsHandlers({ settings, broadcast }) {
+  const registry = (data) => ({
+    ...(data.provider?.baseUrl ? { custom: { ...data.provider, id: "custom", name: "Custom Provider", isBuiltin: false } } : {}),
+    ...data.providers,
+  });
+  const publicSettings = async () => {
     const data = await settings.read();
-    const before = JSON.stringify(data.provider ?? {});
-    const next = { ...data };
-    next.provider = {
-      ...data.provider,
-      baseUrl: typeof provider.baseUrl === "string" ? provider.baseUrl : (data.provider?.baseUrl ?? ""),
-      model: typeof provider.model === "string" ? provider.model : (data.provider?.model ?? ""),
-      ...(typeof provider.apiKey === "string" && provider.apiKey !== "" ? { apiKey: provider.apiKey } : {}),
+    const providers = registry(data);
+    const provider = providers[Object.hasOwn(data, "defaultProviderId") ? data.defaultProviderId : "custom"] ?? {};
+    return {
+      provider: {
+        baseUrl: provider.baseUrl ?? "",
+        model: provider.model ?? "",
+        hasApiKey: typeof provider.apiKey === "string" && provider.apiKey !== "",
+      },
+      chatTools: data.chatTools ?? {},
+      defaultProviderId: data.defaultProviderId ?? (data.provider?.baseUrl ? "custom" : null),
+      providers: Object.values(providers).filter(entry => entry && typeof entry === "object")
+        .map(({ id, name, isBuiltin, baseUrl, model, apiKey }) => ({ id, name: id === "xbuild-default" ? "XBuild-Default" : isBuiltin ? "XiatianAI" : name, isBuiltin, baseUrl, model, hasApiKey: !!apiKey })),
     };
-    await settings.write(next);
-    if (JSON.stringify(next.provider ?? {}) !== before) {
-      coreManager.restart();
-      broadcast({ kind: "account/updated" });
-      broadcast({ kind: "config-updated", config: publicSettingsOf(next) });
-    }
-    return { ok: true };
   };
 
-  const saveConfig = async (patch) => {
-    const data = await settings.read();
-    const next = { ...data };
-    for (const [key, value] of Object.entries(patch ?? {})) {
-      if (key === "provider" || value === undefined) continue;
-      next[key] = value;
-    }
-    await settings.write(next);
-    const config = publicSettingsOf(next);
-    broadcast({ kind: "config-updated", config });
-    return config;
-  };
-
-  const sidebarSnapshot = (data) => desktopStateOf(data);
-  const writeSidebar = async (mutate, { broadcastState = true } = {}) => {
-    const data = await settings.read();
-    const next = {
-      ...data,
-      sessionMetadata: plainObject(data.sessionMetadata) ? { ...data.sessionMetadata } : {},
-      customGroups: Array.isArray(data.customGroups) ? [...data.customGroups] : [],
-      sidebarPreferences: plainObject(data.sidebarPreferences) ? { ...data.sidebarPreferences } : {},
-      pinnedOrder: stringArray(data.pinnedOrder),
-      projectOrder: stringArray(data.projectOrder),
-      sidebarRevision: Number.isInteger(data.sidebarRevision) ? data.sidebarRevision : 0,
-    };
-    mutate(next);
-    next.sidebarRevision += 1;
-    await settings.write(next);
-    const state = sidebarSnapshot(next);
-    if (broadcastState) broadcast({ kind: "sidebar-state", state });
-    return state;
-  };
-
-  const defaultSections = () => [
-    { id: "pinned", kind: "pinned", v: 2, name: "", order: 0, sortBy: "recency", ascending: false, show: { metadata: false, emptyGroups: false }, collapsed: false, shown: true },
-    { id: "routines", kind: "routines", v: 2, name: "", order: 1, sortBy: "recency", ascending: false, show: { metadata: false, emptyGroups: false }, collapsed: true, shown: false },
-    { id: "sessions", kind: "sessions", v: 2, name: "", order: 2, groupBy: "date", sortBy: "recency", ascending: false, show: { metadata: false, emptyGroups: false }, collapsed: false, shown: true },
-  ];
-  const ensureSections = (state) => {
-    if (!Array.isArray(state.sidebarSections)) state.sidebarSections = defaultSections();
-  };
-  const addKnownThread = (state, id) => {
-    if (typeof id !== "string" || id === "") return;
-    const threadIds = stringArray(state.threadIds);
-    if (!threadIds.includes(id)) state.threadIds = [id, ...threadIds];
-  };
-
-  async function sidebarState(p = {}) {
-    switch (p.operation) {
-      case "metadata": {
-        if (typeof p.id !== "string" || !plainObject(p.patch)) {
-          throw Object.assign(new Error("Invalid session metadata request."), { code: "INVALID_PARAMS" });
-        }
-        return writeSidebar((state) => {
-          state.sessionMetadata[p.id] = { ...(state.sessionMetadata[p.id] ?? {}), ...p.patch };
-          addKnownThread(state, p.id);
-        });
+  const saveProvider = async (provider, { activate = true } = {}) => {
+    const builtin = ["xiatianai", "xbuild-default"].includes(provider.id) && provider.isBuiltin === true;
+    const id = builtin ? provider.id : provider.id === "new" ? `custom-${crypto.randomUUID()}` : provider.id ?? "custom";
+    if (!builtin && !/^custom(?:-[0-9a-f-]{36})?$/.test(id)) throw new Error("Invalid provider ID.");
+    await settings.update((data) => {
+      const providers = registry(data);
+      const saved = providers[id] ?? {};
+      const baseUrl = typeof provider.baseUrl === "string" ? provider.baseUrl : (saved.baseUrl ?? "");
+      const model = typeof provider.model === "string" ? provider.model : (saved.model ?? "");
+      const endpoint = URL.parse(baseUrl);
+      if (!endpoint || !["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+          (!model.trim() && id !== "xbuild-default")) {
+        throw Object.assign(new Error("Enter an HTTP(S) API base URL and a model ID."), { code: "INVALID_PROVIDER" });
       }
-      case "pinned-order":
-        return writeSidebar((state) => {
-          state.pinnedOrder = stringArray(p.ids);
-        });
-      case "project-order":
-        return writeSidebar((state) => {
-          state.projectOrder = stringArray(p.ids);
-        });
-      case "create-group": {
-        const name = typeof p.name === "string" ? p.name.trim() : "";
-        if (!name) throw Object.assign(new Error("Enter a group name."), { code: "INVALID_PARAMS" });
-        return writeSidebar((state) => {
-          const id = typeof p.id === "string" ? p.id : `cg-${crypto.randomUUID()}`;
-          if (!state.customGroups.some((group) => group?.id === id)) state.customGroups.push({ id, name });
-          for (const sessionId of new Set([p.sessionId, ...(Array.isArray(p.sessionIds) ? p.sessionIds : [])].filter((entry) => typeof entry === "string" && entry))) {
-            state.sessionMetadata[sessionId] = { ...(state.sessionMetadata[sessionId] ?? {}), customGroupId: id };
-            addKnownThread(state, sessionId);
-          }
-          state.sidebarPreferences = { ...state.sidebarPreferences, groupBy: "custom" };
-          if (p.sections === true) {
-            ensureSections(state);
-            if (!state.sidebarSections.some((section) => section?.id === id)) {
-              const sessionsIndex = state.sidebarSections.findIndex((section) => section?.kind === "sessions");
-              state.sidebarSections.splice(sessionsIndex < 0 ? state.sidebarSections.length : sessionsIndex, 0, {
-                id, kind: "manual", v: 2, name, order: 0, sortBy: "recency", ascending: false,
-                show: { metadata: false, emptyGroups: false }, collapsed: false, shown: true, members: [],
-              });
-            }
-          }
-        });
-      }
-      case "rename-group":
-        return writeSidebar((state) => {
-          const name = typeof p.name === "string" ? p.name.trim() : "";
-          if (!name) throw Object.assign(new Error("Enter a group name."), { code: "INVALID_PARAMS" });
-          state.customGroups = state.customGroups.map((group) => group?.id === p.id ? { ...group, name } : group);
-          if (Array.isArray(state.sidebarSections)) {
-            state.sidebarSections = state.sidebarSections.map((section) => section?.id === p.id ? { ...section, name } : section);
-          }
-        });
-      case "delete-group":
-        return writeSidebar((state) => {
-          state.customGroups = state.customGroups.filter((group) => group?.id !== p.id);
-          for (const metadata of Object.values(state.sessionMetadata)) {
-            if (plainObject(metadata) && metadata.customGroupId === p.id) metadata.customGroupId = null;
-          }
-          state.projectOrder = state.projectOrder.filter((key) => key !== `ccg::${p.id}`);
-          if (Array.isArray(state.sidebarSections)) {
-            state.sidebarSections = state.sidebarSections.filter((section) => section?.id !== p.id);
-          }
-        });
-      case "sections-seed":
-        return writeSidebar((state) => ensureSections(state));
-      case "section-move":
-        return writeSidebar((state) => {
-          ensureSections(state);
-          const from = state.sidebarSections.findIndex((section) => section?.id === p.id);
-          if (from < 0 || state.sidebarSections[from]?.kind === "sessions") return;
-          const [section] = state.sidebarSections.splice(from, 1);
-          const maxIndex = Math.max(0, state.sidebarSections.length - 1);
-          const index = Math.max(0, Math.min(maxIndex, Math.round(Number(p.index) || 0)));
-          state.sidebarSections.splice(index, 0, section);
-          state.sidebarSections = state.sidebarSections.map((entry, order) => ({ ...entry, order }));
-        });
-      case "section-view":
-        return writeSidebar((state) => {
-          ensureSections(state);
-          if (!plainObject(p.view)) throw Object.assign(new Error("Invalid section view."), { code: "INVALID_PARAMS" });
-          state.sidebarSections = state.sidebarSections.map((section) => {
-            if (section?.id !== p.id) return section;
-            return { ...section, ...p.view, show: { ...section.show, ...(plainObject(p.view.show) ? p.view.show : {}) } };
-          });
-        });
-      case "section-assign":
-        return writeSidebar((state) => {
-          const keys = Array.isArray(p.keys) ? p.keys : [];
-          for (const key of keys) {
-            if (typeof key !== "string" || !key.startsWith("code:")) continue;
-            const id = key.slice("code:".length);
-            state.sessionMetadata[id] = { ...(state.sessionMetadata[id] ?? {}), customGroupId: p.sectionId ?? null };
-            addKnownThread(state, id);
-          }
-        });
-      default:
-        throw Object.assign(new Error(`Unsupported sidebar operation: ${String(p.operation)}`), { code: "UNSUPPORTED_OPERATION" });
-    }
-  }
+      let apiKey = !builtin && typeof provider.apiKey === "string" ? provider.apiKey.trim() : "";
+      if (!builtin && !apiKey && saved.apiKey && URL.parse(saved.baseUrl)?.origin === endpoint.origin) apiKey = saved.apiKey;
+      const name = typeof provider.name === "string" && provider.name.trim() ? provider.name.trim().slice(0, 80) : saved.name ?? "Custom Provider";
+      const entry = { ...saved, id, name: id === "xbuild-default" ? "XBuild-Default" : builtin ? "XiatianAI" : name, isBuiltin: builtin, baseUrl, model: model.trim(), apiKey: builtin ? "" : apiKey };
+      const { provider: legacy, ...rest } = data;
+      const defaultProviderId = activate
+        ? id
+        : data.defaultProviderId ?? (data.provider?.baseUrl ? "custom" : "xbuild-default");
+      return { ...rest, providers: { ...providers, [id]: entry }, defaultProviderId };
+    });
+    broadcast({ kind: "account/updated" });
+    return { ok: true, id };
+  };
 
   return {
     async settings(p) {
-      if (plainObject(p?.provider)) {
-        const saved = await saveProvider(p.provider);
-        const { provider: _provider, ...rest } = p;
-        if (Object.keys(rest).length) await saveConfig(rest);
-        return saved;
-      }
-      if (plainObject(p) && Object.keys(p).length) return saveConfig(p);
+      if (p?.provider) return saveProvider({ baseUrl: p.provider.baseUrl, model: p.provider.model, apiKey: p.provider.apiKey });
+      const patch = Object.fromEntries(["sidebarCollapsed", "sidebarWidth", "sidebarPreferences", "model", "effort", "locale", "theme", "cwd"]
+        .filter((key) => p && Object.hasOwn(p, key)).map((key) => [key, p[key]]));
+      if (Object.keys(patch).length) return settings.update((data) => sidebarConfig({ ...data, ...patch })).then(({ provider, providers, ...config }) => config);
       return publicSettings();
+    },
+
+    // 渲染层诊断日志（fire-and-forget）：落到 host stderr，真机排查用。
+    async "renderer-log"(p) {
+      const level = p?.level === "error" ? "error" : "info";
+      const message = typeof p?.message === "string" ? p.message.slice(0, 2000) : String(p?.message ?? "");
+      process.stderr.write(`[renderer:${level}] ${message}\n`);
+      return null;
     },
 
     async "desktop-settings-read"() {
-      return publicSettings();
-    },
-
-    async "sidebar-state"(p) {
-      return sidebarState(p);
-    },
-
-    async "session-ack"(p) {
-      if (typeof p?.id !== "string") throw Object.assign(new Error("Invalid session id."), { code: "INVALID_PARAMS" });
-      return writeSidebar((state) => {
-        state.sessionMetadata[p.id] = { ...(state.sessionMetadata[p.id] ?? {}), ackedAt: Number(p.ackedAt) || Date.now() };
-      });
+      return {};
     },
 
     async "model-settings"(p) {
       const op = p?.op;
       if (op === undefined || op === "read") return publicSettings();
+      if (op === "provider-activate") {
+        await settings.update((data) => {
+          const providers = registry(data);
+          if (!Object.hasOwn(providers, p.id) || (p.id === "xiatianai" && !data.xiatianCatalog)) throw new Error("Unknown or unavailable provider.");
+          return { ...data, providers, defaultProviderId: p.id };
+        });
+        broadcast({ kind: "account/updated" });
+        return { ok: true };
+      }
       if (["connection-save", "provider-save", "codex-provider-save", "provider-remove"].includes(op)) {
         if (op === "provider-remove") {
-          const data = await settings.read();
-          const next = { ...data, provider: {} };
-          await settings.write(next);
-          coreManager.restart();
+          await settings.update(({ provider, ...data }) => {
+            const id = p.id ?? "custom";
+            if (["xiatianai", "xbuild-default"].includes(id)) throw new Error("Built-in providers cannot be removed.");
+            const providers = { ...data.providers };
+            delete providers[id];
+            return { ...data, ...(id !== "custom" && provider ? { provider } : {}), providers, defaultProviderId: Object.hasOwn(providers, data.defaultProviderId) ? data.defaultProviderId : (providers["xbuild-default"] ? "xbuild-default" : providers.xiatianai && data.xiatianCatalog ? "xiatianai" : null) };
+          });
           broadcast({ kind: "account/updated" });
           return { ok: true };
         }
-        return saveProvider(p.provider ?? p.connection ?? {});
+        const { isBuiltin, ...provider } = p.provider ?? p.connection ?? {};
+        return saveProvider(provider);
       }
       throw Object.assign(new Error(`Unsupported model-settings op: ${String(op)}`), { code: "UNSUPPORTED_OPERATION" });
     },
+    saveProvider,
 
     async "codex-features"() {
-      return {
-        chatIn3p: { status: "supported" },
-        btwChildSessions: false,
-        goals: false,
-        sideQuestions: false,
-      };
+      // M1：能力开关最小形状；Task 9 按 renderer 实际读取回填。
+      return {};
     },
 
     async "tools-list"() {
@@ -258,7 +114,7 @@ export function createSettingsHandlers({ settings, coreManager, broadcast = () =
 
     async cores() {
       return {
-        cores: [{ id: "pi", engine: "pi", name: "Pi", kind: "pi", current: true }],
+        cores: [{ id: "pi", engine: "pi", name: "XBuild", assistant: "XBuild", kind: "pi", current: true }],
         current: "pi",
       };
     },
